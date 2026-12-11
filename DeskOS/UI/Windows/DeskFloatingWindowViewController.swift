@@ -31,8 +31,8 @@ class DeskFloatingWindowViewController: UIViewController {
     private var dragStartOrigin: CGPoint = .zero
     private var currentSnapSide: DeskWindowManager.SnapSide = .none
 
-    /// Portrait-oriented shrunk floating size (comfortable vertical ratio on 1024x768 landscape iPad)
-    var portraitFloatingSize: CGSize { CGSize(width: 440, height: 590) }
+    /// Proportional shrunk floating size (4:3 matching iPad Air 2's 1024x768 full screen)
+    var portraitFloatingSize: CGSize { CGSize(width: 660, height: 495) }
     var startsMaximized: Bool { false }
     var supportsSplitScreen: Bool { true }
 

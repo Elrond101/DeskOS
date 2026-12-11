@@ -43,22 +43,6 @@ static NSString *const kDeskOSTweakPrefsFallbackPath = @"/var/mobile/Library/Pre
 
 + (NSArray<DeskInstalledApp *> *)installedApplications {
     NSMutableArray<DeskInstalledApp *> *result = [NSMutableArray array];
-    Class workspaceClass = NSClassFromString(@"LSApplicationWorkspace");
-    if (!workspaceClass) {
-        return result;
-    }
-
-    LSApplicationWorkspace *workspace = [workspaceClass defaultWorkspace];
-    NSArray *apps = nil;
-    if ([workspace respondsToSelector:@selector(allInstalledApplications)]) {
-        apps = [workspace allInstalledApplications];
-    }
-    if (apps.count == 0 && [workspace respondsToSelector:@selector(allApplications)]) {
-        apps = [workspace allApplications];
-    }
-    if (apps.count == 0) {
-        return result;
-    }
     NSSet<NSString *> *hiddenPrefixes = [NSSet setWithArray:@[
         @"com.apple.webapp",
         @"com.apple.diagnostic",
@@ -81,61 +65,131 @@ static NSString *const kDeskOSTweakPrefsFallbackPath = @"/var/mobile/Library/Pre
     ]];
 
     NSString *selfBundleID = [[NSBundle mainBundle] bundleIdentifier] ?: @"com.deskos.ipad";
+    NSMutableSet<NSString *> *seenBundleIDs = [NSMutableSet set];
 
-    for (LSApplicationProxy *proxy in apps) {
-        NSString *bundleID = nil;
-        if ([proxy respondsToSelector:@selector(applicationIdentifier)]) {
-            bundleID = proxy.applicationIdentifier;
-        } else if ([proxy respondsToSelector:@selector(bundleIdentifier)]) {
-            bundleID = proxy.bundleIdentifier;
+    Class workspaceClass = NSClassFromString(@"LSApplicationWorkspace");
+    if (workspaceClass) {
+        LSApplicationWorkspace *workspace = [workspaceClass defaultWorkspace];
+        NSArray *apps = nil;
+        if ([workspace respondsToSelector:@selector(allInstalledApplications)]) {
+            apps = [workspace allInstalledApplications];
         }
-        if (bundleID.length == 0 || [bundleID isEqualToString:selfBundleID]) {
-            continue;
+        if (apps.count == 0 && [workspace respondsToSelector:@selector(allApplications)]) {
+            apps = [workspace allApplications];
         }
 
-        // Skip hidden system UI services
-        if ([proxy respondsToSelector:@selector(appTags)]) {
-            NSArray *tags = proxy.appTags;
-            if ([tags containsObject:@"hidden"]) {
+        for (LSApplicationProxy *proxy in apps) {
+            NSString *bundleID = nil;
+            if ([proxy respondsToSelector:@selector(applicationIdentifier)]) {
+                bundleID = proxy.applicationIdentifier;
+            } else if ([proxy respondsToSelector:@selector(bundleIdentifier)]) {
+                bundleID = proxy.bundleIdentifier;
+            }
+            if (bundleID.length == 0 || [bundleID isEqualToString:selfBundleID] || [seenBundleIDs containsObject:bundleID]) {
                 continue;
             }
-        }
 
-        BOOL shouldSkip = NO;
-        for (NSString *prefix in hiddenPrefixes) {
-            if ([bundleID hasPrefix:prefix]) {
-                shouldSkip = YES;
-                break;
+            if ([proxy respondsToSelector:@selector(appTags)]) {
+                NSArray *tags = proxy.appTags;
+                if ([tags containsObject:@"hidden"]) {
+                    continue;
+                }
+            }
+
+            BOOL shouldSkip = NO;
+            for (NSString *prefix in hiddenPrefixes) {
+                if ([bundleID hasPrefix:prefix]) {
+                    shouldSkip = YES;
+                    break;
+                }
+            }
+            if (shouldSkip) continue;
+
+            NSString *appType = [proxy respondsToSelector:@selector(applicationType)] ? proxy.applicationType : @"";
+            if ([appType isEqualToString:@"Internal"]) continue;
+
+            NSString *name = nil;
+            if ([proxy respondsToSelector:@selector(localizedNameForContext:)]) {
+                name = [proxy localizedNameForContext:nil];
+            }
+            if (name.length == 0 && [proxy respondsToSelector:@selector(localizedName)]) {
+                name = proxy.localizedName;
+            }
+            if (name.length == 0 && [proxy respondsToSelector:@selector(itemName)]) {
+                name = proxy.itemName;
+            }
+            if (name.length == 0) {
+                name = [bundleID componentsSeparatedByString:@"."].lastObject ?: bundleID;
+            }
+
+            [seenBundleIDs addObject:bundleID];
+            DeskInstalledApp *item = [[DeskInstalledApp alloc] init];
+            item.bundleIdentifier = bundleID;
+            item.displayName = name;
+            item.isSystemApp = [appType isEqualToString:@"System"];
+            [result addObject:item];
+        }
+    }
+
+    // Guaranteed unsandboxed filesystem scan fallback for TrollStore / Jailbreak iOS 15.8
+    if (result.count == 0) {
+        NSFileManager *fm = [NSFileManager defaultManager];
+        NSMutableArray<NSDictionary *> *scanTargets = [NSMutableArray array];
+
+        // 1) User & TrollStore apps under /var/containers/Bundle/Application/<UUID>/*.app
+        NSString *userAppsRoot = @"/var/containers/Bundle/Application";
+        NSArray<NSString *> *uuids = [fm contentsOfDirectoryAtPath:userAppsRoot error:nil];
+        for (NSString *uuid in uuids) {
+            NSString *uuidDir = [userAppsRoot stringByAppendingPathComponent:uuid];
+            NSArray<NSString *> *sub = [fm contentsOfDirectoryAtPath:uuidDir error:nil];
+            for (NSString *entry in sub) {
+                if ([entry hasSuffix:@".app"]) {
+                    [scanTargets addObject:@{ @"path": [uuidDir stringByAppendingPathComponent:entry], @"isSystem": @NO }];
+                }
             }
         }
-        if (shouldSkip) {
-            continue;
+
+        // 2) System & Jailbreak apps under /Applications and /var/jb/Applications
+        for (NSString *sysRoot in @[@"/Applications", @"/var/jb/Applications"]) {
+            NSArray<NSString *> *entries = [fm contentsOfDirectoryAtPath:sysRoot error:nil];
+            for (NSString *entry in entries) {
+                if ([entry hasSuffix:@".app"]) {
+                    [scanTargets addObject:@{ @"path": [sysRoot stringByAppendingPathComponent:entry], @"isSystem": @([sysRoot isEqualToString:@"/Applications"]) }];
+                }
+            }
         }
 
-        NSString *appType = [proxy respondsToSelector:@selector(applicationType)] ? proxy.applicationType : @"";
-        if ([appType isEqualToString:@"Internal"]) {
-            continue;
-        }
+        for (NSDictionary *target in scanTargets) {
+            NSString *appPath = target[@"path"];
+            NSString *plistPath = [appPath stringByAppendingPathComponent:@"Info.plist"];
+            NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:plistPath];
+            NSString *bundleID = info[@"CFBundleIdentifier"];
+            if (bundleID.length == 0 || [bundleID isEqualToString:selfBundleID] || [seenBundleIDs containsObject:bundleID]) {
+                continue;
+            }
+            BOOL shouldSkip = NO;
+            for (NSString *prefix in hiddenPrefixes) {
+                if ([bundleID hasPrefix:prefix]) {
+                    shouldSkip = YES;
+                    break;
+                }
+            }
+            if (shouldSkip) continue;
 
-        NSString *name = nil;
-        if ([proxy respondsToSelector:@selector(localizedNameForContext:)]) {
-            name = [proxy localizedNameForContext:nil];
-        }
-        if (name.length == 0 && [proxy respondsToSelector:@selector(localizedName)]) {
-            name = proxy.localizedName;
-        }
-        if (name.length == 0 && [proxy respondsToSelector:@selector(itemName)]) {
-            name = proxy.itemName;
-        }
-        if (name.length == 0) {
-            name = [bundleID componentsSeparatedByString:@"."].lastObject ?: bundleID;
-        }
+            NSArray *tags = info[@"SBAppTags"];
+            if ([tags isKindOfClass:[NSArray class]] && [tags containsObject:@"hidden"]) continue;
 
-        DeskInstalledApp *item = [[DeskInstalledApp alloc] init];
-        item.bundleIdentifier = bundleID;
-        item.displayName = name;
-        item.isSystemApp = [appType isEqualToString:@"System"];
-        [result addObject:item];
+            NSString *name = info[@"CFBundleDisplayName"];
+            if (name.length == 0) name = info[@"CFBundleName"];
+            if (name.length == 0) name = [[appPath lastPathComponent] stringByDeletingPathExtension];
+
+            [seenBundleIDs addObject:bundleID];
+            DeskInstalledApp *item = [[DeskInstalledApp alloc] init];
+            item.bundleIdentifier = bundleID;
+            item.displayName = name;
+            item.isSystemApp = [target[@"isSystem"] boolValue];
+            [result addObject:item];
+        }
     }
 
     [result sortUsingComparator:^NSComparisonResult(DeskInstalledApp *a, DeskInstalledApp *b) {

@@ -3,16 +3,49 @@
 //  DeskOS
 //
 //  Smooth continuous-scroll PDFKit + PencilKit reader & annotator:
-//  - Deterministic reading position memory per file (no random Swift hashValue)
+//  - File-backed JSON reading progress store (never overwritten by initial page-0 layout!)
 //  - Single-page continuous & Dual-page side-by-side toggle
+//  - Preserves continuous scroll layout when entering/exiting annotation mode
 //  - 2-finger pinch zoom & 2-finger pan while annotating
 //  - Save annotations in-place AND Export/Download annotated PDF copy
-//  - Windows-style Minimize / Maximize / Portrait Shrink / Close + Edge Snap Split-Screen
 //
 
 import UIKit
 import PDFKit
 import PencilKit
+
+/// Persistent JSON file store for PDF reading positions (survives restarts & incremental app updates).
+private final class DeskPDFProgressStore {
+    static let shared = DeskPDFProgressStore()
+    private var cache: [String: Int] = [:]
+
+    private var storeURL: URL {
+        DeskFileManager.shared.rootURL.appendingPathComponent("pdf_reading_progress.json")
+    }
+
+    private init() {
+        load()
+    }
+
+    private func load() {
+        guard let data = try? Data(contentsOf: storeURL),
+              let dict = try? JSONDecoder().decode([String: Int].self, from: data) else {
+            return
+        }
+        cache = dict
+    }
+
+    func savedPage(for fileURL: URL) -> Int {
+        cache[fileURL.lastPathComponent] ?? 0
+    }
+
+    func savePage(_ pageIndex: Int, for fileURL: URL) {
+        cache[fileURL.lastPathComponent] = pageIndex
+        if let data = try? JSONEncoder().encode(cache) {
+            try? data.write(to: storeURL, options: .atomic)
+        }
+    }
+}
 
 final class PDFNoteReaderViewController: DeskFloatingWindowViewController, UIGestureRecognizerDelegate {
 
@@ -27,7 +60,9 @@ final class PDFNoteReaderViewController: DeskFloatingWindowViewController, UIGes
     private var pdfDocument: PDFDocument?
     private var isAnnotating = false
     private var isDualPage = false
-    private var didRestoreSavedPage = false
+    private var isRestoringPosition = true
+    private var didScheduleRestore = false
+    private var pendingRestorePageIndex: Int = 0
     private var currentPageIndex: Int = 0
     private var pageDrawings: [Int: PKDrawing] = [:]
 
@@ -36,13 +71,6 @@ final class PDFNoteReaderViewController: DeskFloatingWindowViewController, UIGes
 
     override var startsMaximized: Bool { true }
     override var supportsSplitScreen: Bool { true }
-
-    /// Deterministic key across app launches (never use String.hashValue!)
-    private var progressKey: String {
-        let rootPath = DeskFileManager.shared.rootURL.path
-        let rel = fileURL.path.replacingOccurrences(of: rootPath, with: "")
-        return "deskos.pdf.lastPage.v2.\(rel)"
-    }
 
     init(fileURL: URL) {
         self.fileURL = fileURL
@@ -61,14 +89,29 @@ final class PDFNoteReaderViewController: DeskFloatingWindowViewController, UIGes
         loadDocument()
     }
 
-    override func viewDidAppear(_ animated: Bool) {
-        super.viewDidAppear(animated)
-        restoreSavedPageIfNeeded()
-    }
-
-    override func viewWillDisappear(_ animated: Bool) {
-        super.viewWillDisappear(animated)
-        persistCurrentPage()
+    override func viewDidLayoutSubviews() {
+        super.viewDidLayoutSubviews()
+        // Wait until PDFView actually has a real non-zero layout frame before restoring saved page!
+        if isRestoringPosition && !didScheduleRestore && pdfView.bounds.height > 100, let doc = pdfDocument {
+            didScheduleRestore = true
+            let targetIndex = pendingRestorePageIndex
+            if targetIndex > 0, targetIndex < doc.pageCount, let targetPage = doc.page(at: targetIndex) {
+                currentPageIndex = targetIndex
+                pdfView.go(to: targetPage)
+                updatePageIndicator()
+                // Re-apply once after PDFView finishes internal autoScales scroll layout
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self] in
+                    guard let self = self else { return }
+                    self.pdfView.go(to: targetPage)
+                    self.currentPageIndex = targetIndex
+                    self.updatePageIndicator()
+                    self.isRestoringPosition = false
+                }
+            } else {
+                isRestoringPosition = false
+                updatePageIndicator()
+            }
+        }
     }
 
     private func setupToolbarControls() {
@@ -162,45 +205,36 @@ final class PDFNoteReaderViewController: DeskFloatingWindowViewController, UIGes
     }
 
     private func loadDocument() {
-        guard let doc = PDFDocument(url: fileURL) else { return }
+        // Read saved page BEFORE assigning pdfView.document so page-0 notification cannot overwrite it
+        isRestoringPosition = true
+        pendingRestorePageIndex = DeskPDFProgressStore.shared.savedPage(for: fileURL)
+
+        guard let doc = PDFDocument(url: fileURL) else {
+            isRestoringPosition = false
+            return
+        }
         self.pdfDocument = doc
         pdfView.document = doc
+        currentPageIndex = min(pendingRestorePageIndex, max(0, doc.pageCount - 1))
         updatePageIndicator()
-        restoreSavedPageIfNeeded()
-    }
-
-    private func restoreSavedPageIfNeeded() {
-        guard !didRestoreSavedPage, let doc = pdfDocument else { return }
-        let savedPage = UserDefaults.standard.integer(forKey: progressKey)
-        if savedPage > 0, savedPage < doc.pageCount, let page = doc.page(at: savedPage) {
-            didRestoreSavedPage = true
-            currentPageIndex = savedPage
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
-                guard let self = self else { return }
-                self.pdfView.go(to: page)
-                self.updatePageIndicator()
-            }
-        } else {
-            didRestoreSavedPage = true
-            currentPageIndex = 0
-            updatePageIndicator()
-        }
     }
 
     private func persistCurrentPage() {
+        guard !isRestoringPosition else { return }
         if let doc = pdfDocument, let page = pdfView.currentPage {
             currentPageIndex = doc.index(for: page)
         }
-        UserDefaults.standard.set(currentPageIndex, forKey: progressKey)
+        DeskPDFProgressStore.shared.savePage(currentPageIndex, for: fileURL)
     }
 
     @objc private func pdfPageDidChange() {
+        guard !isRestoringPosition else { return }
         if isAnnotating {
             saveCurrentCanvasToMemory()
         }
         if let doc = pdfDocument, let page = pdfView.currentPage {
             currentPageIndex = doc.index(for: page)
-            UserDefaults.standard.set(currentPageIndex, forKey: progressKey)
+            DeskPDFProgressStore.shared.savePage(currentPageIndex, for: fileURL)
         }
         if isAnnotating {
             canvasView.drawing = pageDrawings[currentPageIndex] ?? PKDrawing()
@@ -285,21 +319,13 @@ final class PDFNoteReaderViewController: DeskFloatingWindowViewController, UIGes
         toolPicker.setVisible(isAnnotating, forFirstResponder: canvasView)
         toolPicker.addObserver(canvasView)
 
+        // Never alter pdfView.displayMode here so continuous / dual-page layout stays completely intact!
         if isAnnotating {
-            if let page = pdfView.currentPage {
-                pdfView.displayMode = .singlePage
-                pdfView.go(to: page)
-            }
             canvasView.drawing = pageDrawings[currentPageIndex] ?? PKDrawing()
             canvasView.becomeFirstResponder()
         } else {
             canvasView.resignFirstResponder()
             saveCurrentCanvasToMemory()
-            let page = pdfView.currentPage
-            pdfView.displayMode = isDualPage ? .twoUpContinuous : .singlePageContinuous
-            if let page = page {
-                pdfView.go(to: page)
-            }
         }
     }
 

@@ -143,14 +143,16 @@ final class DesktopViewController: UIViewController,
         widgetsLayer.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(widgetsLayer)
 
-        // Multi-window container layer (empty areas pass touches through to desktop & widgets)
-        windowsHostLayer.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(windowsHostLayer)
-        DeskWindowManager.shared.attach(hostViewController: self, windowsLayer: windowsHostLayer)
-
+        // Dock sits below windowsHostLayer so maximized windows cleanly cover the Dock,
+        // while floating/shrunk windows leave the Dock visible and interactive underneath.
         dockView.delegate = self
         dockView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(dockView)
+
+        // Multi-window container layer (empty areas pass touches through to desktop, widgets & dock)
+        windowsHostLayer.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(windowsHostLayer)
+        DeskWindowManager.shared.attach(hostViewController: self, windowsLayer: windowsHostLayer)
 
         NSLayoutConstraint.activate([
             menuBar.topAnchor.constraint(equalTo: view.topAnchor),
@@ -538,6 +540,12 @@ final class DesktopViewController: UIViewController,
     }
 
     func dockDidTapApp(bundleID: String) {
+        // Intercept Safari to open DeskOS's built-in floating/split-screen browser window
+        if bundleID == "com.apple.mobilesafari" {
+            let browser = DeskBrowserWindowViewController()
+            DeskWindowManager.shared.openWindow(browser)
+            return
+        }
         _ = PrivateAppBridge.launchApplication(withBundleID: bundleID)
     }
 
