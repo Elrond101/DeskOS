@@ -29,6 +29,7 @@
 + (instancetype)defaultWorkspace;
 - (NSArray<LSApplicationProxy *> *)allInstalledApplications;
 - (NSArray<LSApplicationProxy *> *)allApplications;
+- (BOOL)enumerateApplicationsOfType:(NSUInteger)type block:(void (^)(LSApplicationProxy *proxy))block;
 - (BOOL)openApplicationWithBundleID:(NSString *)bundleID;
 @end
 
@@ -227,18 +228,27 @@ static NSString *const kDeskOSTweakPrefsFallbackPath = @"/var/mobile/Library/Pre
         if (item) [result addObject:item];
     }
 
-    // Source B: LSApplicationWorkspace (catches any newly installed apps not yet flushed to IconState.plist)
+    // Source B: LSApplicationWorkspace (allInstalledApplications + enumerateApplicationsOfType: 0=User, 1=System)
     Class workspaceClass = NSClassFromString(@"LSApplicationWorkspace");
     if (workspaceClass) {
         LSApplicationWorkspace *workspace = [workspaceClass defaultWorkspace];
-        NSArray *apps = nil;
+        NSMutableArray *wsProxies = [NSMutableArray array];
         if ([workspace respondsToSelector:@selector(allInstalledApplications)]) {
-            apps = [workspace allInstalledApplications];
+            NSArray *a = [workspace allInstalledApplications];
+            if (a.count > 0) [wsProxies addObjectsFromArray:a];
         }
-        if (apps.count == 0 && [workspace respondsToSelector:@selector(allApplications)]) {
-            apps = [workspace allApplications];
+        if ([workspace respondsToSelector:@selector(allApplications)]) {
+            NSArray *a = [workspace allApplications];
+            if (a.count > 0) [wsProxies addObjectsFromArray:a];
         }
-        for (LSApplicationProxy *proxy in apps) {
+        if ([workspace respondsToSelector:@selector(enumerateApplicationsOfType:block:)]) {
+            for (NSUInteger t = 0; t <= 1; t++) {
+                [workspace enumerateApplicationsOfType:t block:^(LSApplicationProxy *proxy) {
+                    if (proxy) [wsProxies addObject:proxy];
+                }];
+            }
+        }
+        for (LSApplicationProxy *proxy in wsProxies) {
             NSString *bid = [proxy respondsToSelector:@selector(applicationIdentifier)] ? proxy.applicationIdentifier : nil;
             if (bid.length == 0 && [proxy respondsToSelector:@selector(bundleIdentifier)]) {
                 bid = proxy.bundleIdentifier;
@@ -378,6 +388,68 @@ static NSString *const kDeskOSTweakPrefsFallbackPath = @"/var/mobile/Library/Pre
 
 + (void)notifyDeskOSBecameActive {
     notify_post("com.deskos.launcher.deskOSActive");
+}
+
++ (NSString *)diagnosticAppDiscoveryReport {
+    NSMutableString *log = [NSMutableString string];
+    NSFileManager *fm = [NSFileManager defaultManager];
+
+    // 1. Check /Applications
+    NSError *err = nil;
+    NSArray *sysEntries = [fm contentsOfDirectoryAtPath:@"/Applications" error:&err];
+    if (err) {
+        [log appendFormat:@"/Applications ERR: %@ (code %ld)\n", err.localizedDescription, (long)err.code];
+    } else {
+        NSInteger plistOK = 0;
+        NSString *sample = @"none";
+        for (NSString *e in sysEntries) {
+            if (![e hasSuffix:@".app"]) continue;
+            NSString *p = [[@"/Applications" stringByAppendingPathComponent:e] stringByAppendingPathComponent:@"Info.plist"];
+            NSDictionary *d = [NSDictionary dictionaryWithContentsOfFile:p];
+            if (d[@"CFBundleIdentifier"]) {
+                plistOK++;
+                if ([sample isEqualToString:@"none"]) sample = [NSString stringWithFormat:@"%@ -> %@", e, d[@"CFBundleIdentifier"]];
+            }
+        }
+        [log appendFormat:@"/Applications: %lu entries, %ld valid plists (sample: %@)\n", (unsigned long)sysEntries.count, (long)plistOK, sample];
+    }
+
+    // 2. Check IconState.plist
+    NSString *iconPath = @"/var/mobile/Library/SpringBoard/IconState.plist";
+    BOOL iconExists = [fm fileExistsAtPath:iconPath];
+    BOOL iconReadable = [fm isReadableFileAtPath:iconPath];
+    NSDictionary *iconDict = [NSDictionary dictionaryWithContentsOfFile:iconPath];
+    NSMutableOrderedSet *iconIDs = [NSMutableOrderedSet orderedSet];
+    if (iconDict) [self collectBundleIDsFromIconNode:iconDict into:iconIDs];
+    [log appendFormat:@"IconState.plist: exists=%d readable=%d dict=%d IDs=%lu\n", iconExists, iconReadable, iconDict != nil, (unsigned long)iconIDs.count];
+
+    // 3. Check /var/containers/Bundle/Application
+    err = nil;
+    NSArray *userUUIDs = [fm contentsOfDirectoryAtPath:@"/var/containers/Bundle/Application" error:&err];
+    if (err) {
+        [log appendFormat:@"UserContainers ERR: %@ (code %ld)\n", err.localizedDescription, (long)err.code];
+    } else {
+        [log appendFormat:@"UserContainers: %lu UUIDs\n", (unsigned long)userUUIDs.count];
+    }
+
+    // 4. Check LSApplicationWorkspace
+    Class wsClass = NSClassFromString(@"LSApplicationWorkspace");
+    if (wsClass) {
+        LSApplicationWorkspace *ws = [wsClass defaultWorkspace];
+        NSArray *allInst = [ws respondsToSelector:@selector(allInstalledApplications)] ? [ws allInstalledApplications] : nil;
+        NSArray *allApps = [ws respondsToSelector:@selector(allApplications)] ? [ws allApplications] : nil;
+        __block NSInteger enum0 = 0, enum1 = 0;
+        if ([ws respondsToSelector:@selector(enumerateApplicationsOfType:block:)]) {
+            [ws enumerateApplicationsOfType:0 block:^(LSApplicationProxy *p) { if (p) enum0++; }];
+            [ws enumerateApplicationsOfType:1 block:^(LSApplicationProxy *p) { if (p) enum1++; }];
+        }
+        [log appendFormat:@"LSWorkspace: allInstalled=%lu allApps=%lu enumUser=%ld enumSys=%ld\n",
+         (unsigned long)allInst.count, (unsigned long)allApps.count, (long)enum0, (long)enum1];
+    } else {
+        [log appendString:@"LSWorkspace: class nil\n"];
+    }
+
+    return log;
 }
 
 @end

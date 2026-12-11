@@ -55,6 +55,9 @@ NS_ASSUME_NONNULL_BEGIN
 /// Notifies DeskOSLauncher tweak that DeskOS has become active again (resets temporary SpringBoard yield).
 + (void)notifyDeskOSBecameActive;
 
+/// Returns a human-readable diagnostic report of all app discovery sources & any filesystem errors.
++ (NSString *)diagnosticAppDiscoveryReport;
+
 @end
 
 NS_ASSUME_NONNULL_END

@@ -41,6 +41,7 @@ final class AppCustomizationViewController: UIViewController, UITableViewDataSou
         title = "浏览并自定义桌面 / 任务栏应用"
         overrideUserInterfaceStyle = .dark
         view.backgroundColor = DeskTheme.windowBodyBackground
+        navigationItem.leftBarButtonItem = UIBarButtonItem(title: "诊断", style: .plain, target: self, action: #selector(didTapDiagnostics))
         navigationItem.rightBarButtonItem = UIBarButtonItem(title: "完成", style: .done, target: self, action: #selector(didTapDone))
 
         setupUI()
@@ -130,6 +131,16 @@ final class AppCustomizationViewController: UIViewController, UITableViewDataSou
 
     @objc private func didTapDone() {
         dismiss(animated: true)
+    }
+
+    @objc private func didTapDiagnostics() {
+        let report = PrivateAppBridge.diagnosticAppDiscoveryReport()
+        let alert = UIAlertController(title: "应用扫描诊断日志", message: report, preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "复制日志", style: .default) { _ in
+            UIPasteboard.general.string = report
+        })
+        alert.addAction(UIAlertAction(title: "关闭", style: .cancel))
+        present(alert, animated: true)
     }
 
     @objc private func modeChanged() {
