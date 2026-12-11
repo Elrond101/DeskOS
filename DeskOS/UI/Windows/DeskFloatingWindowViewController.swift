@@ -23,6 +23,8 @@ class DeskFloatingWindowViewController: UIViewController {
     let windowTitleLabel = UILabel()
     let contentContainer = UIView()
 
+    private var titleLeadingConstraint: NSLayoutConstraint!
+    private var titleTrailingConstraint: NSLayoutConstraint!
     private let minimizeButton = UIButton(type: .system)
     private let maxRestoreButton = UIButton(type: .system)
     private let closeButton = UIButton(type: .system)
@@ -43,6 +45,18 @@ class DeskFloatingWindowViewController: UIViewController {
 
     func windowWillClose() {
         // Subclasses override to save state
+    }
+
+    func pinTitleLeading(to anchor: NSLayoutXAxisAnchor, constant: CGFloat = 8) {
+        titleLeadingConstraint.isActive = false
+        titleLeadingConstraint = windowTitleLabel.leadingAnchor.constraint(equalTo: anchor, constant: constant)
+        titleLeadingConstraint.isActive = true
+    }
+
+    func pinTitleTrailing(to anchor: NSLayoutXAxisAnchor, constant: CGFloat = -10) {
+        titleTrailingConstraint.isActive = false
+        titleTrailingConstraint = windowTitleLabel.trailingAnchor.constraint(lessThanOrEqualTo: anchor, constant: constant)
+        titleTrailingConstraint.isActive = true
     }
 
     func applyInitialFrame(in workspaceBounds: CGRect, cascadeOffset: CGFloat) {
@@ -75,6 +89,8 @@ class DeskFloatingWindowViewController: UIViewController {
         windowTitleLabel.font = .systemFont(ofSize: 14.5, weight: .semibold)
         windowTitleLabel.textColor = DeskTheme.primaryText
         windowTitleLabel.lineBreakMode = .byTruncatingMiddle
+        windowTitleLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        windowTitleLabel.setContentHuggingPriority(.defaultLow, for: .horizontal)
         windowTitleLabel.translatesAutoresizingMaskIntoConstraints = false
         titleBar.addSubview(windowTitleLabel)
 
@@ -94,6 +110,9 @@ class DeskFloatingWindowViewController: UIViewController {
         contentContainer.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(contentContainer)
 
+        titleLeadingConstraint = windowTitleLabel.leadingAnchor.constraint(equalTo: titleBar.leadingAnchor, constant: 14)
+        titleTrailingConstraint = windowTitleLabel.trailingAnchor.constraint(lessThanOrEqualTo: controlsStack.leadingAnchor, constant: -10)
+
         NSLayoutConstraint.activate([
             titleBar.topAnchor.constraint(equalTo: view.topAnchor),
             titleBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
@@ -108,9 +127,9 @@ class DeskFloatingWindowViewController: UIViewController {
             controlsStack.trailingAnchor.constraint(equalTo: titleBar.trailingAnchor, constant: -10),
             controlsStack.centerYAnchor.constraint(equalTo: titleBar.centerYAnchor),
 
-            windowTitleLabel.leadingAnchor.constraint(equalTo: titleBar.leadingAnchor, constant: 14),
+            titleLeadingConstraint,
             windowTitleLabel.centerYAnchor.constraint(equalTo: titleBar.centerYAnchor),
-            windowTitleLabel.trailingAnchor.constraint(lessThanOrEqualTo: controlsStack.leadingAnchor, constant: -10),
+            titleTrailingConstraint,
 
             contentContainer.topAnchor.constraint(equalTo: titleBar.bottomAnchor),
             contentContainer.leadingAnchor.constraint(equalTo: view.leadingAnchor),

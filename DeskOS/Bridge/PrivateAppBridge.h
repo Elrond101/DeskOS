@@ -52,6 +52,9 @@ NS_ASSUME_NONNULL_BEGIN
 /// Registers Darwin notification listener for single-click Home button (minimize all open windows).
 + (void)registerSingleHomeMinimizeAllObserver:(void (^)(void))handler;
 
+/// Notifies DeskOSLauncher tweak that DeskOS has become active again (resets temporary SpringBoard yield).
++ (void)notifyDeskOSBecameActive;
+
 @end
 
 NS_ASSUME_NONNULL_END

@@ -43,6 +43,7 @@ final class QuickLookWindowViewController: DeskFloatingWindowViewController, QLP
             openExtBtn.trailingAnchor.constraint(equalTo: titleBar.trailingAnchor, constant: -148),
             openExtBtn.centerYAnchor.constraint(equalTo: titleBar.centerYAnchor)
         ])
+        pinTitleTrailing(to: openExtBtn.leadingAnchor, constant: -10)
 
         qlController.dataSource = self
         addChild(qlController)

@@ -25,7 +25,13 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         win.backgroundColor = UIColor(red: 0.07, green: 0.09, blue: 0.14, alpha: 1.0)
         win.makeKeyAndVisible()
         self.window = win
+        PrivateAppBridge.notifyDeskOSBecameActive()
         return true
+    }
+
+    func applicationDidBecomeActive(_ application: UIApplication) {
+        // Reactivate DeskOSLauncher Home button hooks every time the user enters DeskOS
+        PrivateAppBridge.notifyDeskOSBecameActive()
     }
 
     func application(

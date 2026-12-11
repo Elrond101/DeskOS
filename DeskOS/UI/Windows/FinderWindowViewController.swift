@@ -136,6 +136,10 @@ final class FinderWindowViewController: DeskFloatingWindowViewController,
             emptyHintLabel.centerXAnchor.constraint(equalTo: collectionView.centerXAnchor),
             emptyHintLabel.centerYAnchor.constraint(equalTo: collectionView.centerYAnchor)
         ])
+
+        addBtn.setContentCompressionResistancePriority(.required, for: .horizontal)
+        pinTitleLeading(to: backButton.trailingAnchor, constant: 6)
+        pinTitleTrailing(to: addBtn.leadingAnchor, constant: -10)
     }
 
     @objc private func reloadItems() {

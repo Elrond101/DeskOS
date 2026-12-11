@@ -124,4 +124,10 @@ static void launchDeskOSIfNeeded(void) {
     notify_register_dispatch("com.deskos.launcher.exitToSpringBoard", &exitToken, dispatch_get_main_queue(), ^(int token) {
         gTemporarilyYielded = YES;
     });
+
+    int activeToken = 0;
+    notify_register_dispatch("com.deskos.launcher.deskOSActive", &activeToken, dispatch_get_main_queue(), ^(int token) {
+        reloadPreferences();
+        gTemporarilyYielded = NO;
+    });
 }

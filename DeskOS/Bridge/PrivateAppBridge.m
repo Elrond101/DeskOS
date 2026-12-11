@@ -126,7 +126,7 @@ static NSString *const kDeskOSTweakPrefsFallbackPath = @"/var/mobile/Library/Pre
             DeskInstalledApp *item = [[DeskInstalledApp alloc] init];
             item.bundleIdentifier = bundleID;
             item.displayName = name;
-            item.isSystemApp = [appType isEqualToString:@"System"];
+            item.isSystemApp = [appType isEqualToString:@"System"] || [bundleID hasPrefix:@"com.apple."];
             [result addObject:item];
         }
     }
@@ -148,12 +148,13 @@ static NSString *const kDeskOSTweakPrefsFallbackPath = @"/var/mobile/Library/Pre
         }
     }
 
-    // 2) System & Jailbreak apps under /Applications and /var/jb/Applications
-    for (NSString *sysRoot in @[@"/Applications", @"/var/jb/Applications"]) {
+    // 2) System & Jailbreak apps under /Applications, /System/Applications, and /var/jb/Applications
+    for (NSString *sysRoot in @[@"/Applications", @"/System/Applications", @"/var/jb/Applications"]) {
         NSArray<NSString *> *entries = [fm contentsOfDirectoryAtPath:sysRoot error:nil];
         for (NSString *entry in entries) {
             if ([entry hasSuffix:@".app"]) {
-                [scanTargets addObject:@{ @"path": [sysRoot stringByAppendingPathComponent:entry], @"isSystem": @([sysRoot isEqualToString:@"/Applications"]) }];
+                BOOL isSys = ![sysRoot isEqualToString:@"/var/jb/Applications"];
+                [scanTargets addObject:@{ @"path": [sysRoot stringByAppendingPathComponent:entry], @"isSystem": @(isSys) }];
             }
         }
     }
@@ -226,8 +227,32 @@ static NSString *const kDeskOSTweakPrefsFallbackPath = @"/var/mobile/Library/Pre
         DeskInstalledApp *item = [[DeskInstalledApp alloc] init];
         item.bundleIdentifier = bundleID;
         item.displayName = name;
-        item.isSystemApp = [target[@"isSystem"] boolValue];
+        item.isSystemApp = [target[@"isSystem"] boolValue] || [bundleID hasPrefix:@"com.apple."];
         [result addObject:item];
+    }
+
+    // Guaranteed core iPad system apps check: ensures built-in apps always appear even if /Applications is restricted
+    LSApplicationWorkspace *wsCheck = workspaceClass ? [workspaceClass defaultWorkspace] : nil;
+    SEL isInstalledSel = NSSelectorFromString(@"applicationIsInstalled:");
+    for (NSString *sysBundleID in knownSystemNames) {
+        if ([seenBundleIDs containsObject:sysBundleID]) continue;
+
+        BOOL available = NO;
+        if (wsCheck && [wsCheck respondsToSelector:isInstalledSel]) {
+            available = ((BOOL (*)(id, SEL, NSString *))objc_msgSend)(wsCheck, isInstalledSel, sysBundleID);
+        }
+        if (!available) {
+            // Fallback: check if system icon exists for this bundle ID
+            available = ([self iconForBundleID:sysBundleID] != nil);
+        }
+        if (available) {
+            [seenBundleIDs addObject:sysBundleID];
+            DeskInstalledApp *item = [[DeskInstalledApp alloc] init];
+            item.bundleIdentifier = sysBundleID;
+            item.displayName = knownSystemNames[sysBundleID];
+            item.isSystemApp = YES;
+            [result addObject:item];
+        }
     }
 
     [result sortUsingComparator:^NSComparisonResult(DeskInstalledApp *a, DeskInstalledApp *b) {
@@ -343,6 +368,10 @@ static NSString *const kDeskOSTweakPrefsFallbackPath = @"/var/mobile/Library/Pre
             handler();
         }
     });
+}
+
++ (void)notifyDeskOSBecameActive {
+    notify_post("com.deskos.launcher.deskOSActive");
 }
 
 @end

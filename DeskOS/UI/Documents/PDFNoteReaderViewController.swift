@@ -154,6 +154,8 @@ final class PDFNoteReaderViewController: DeskFloatingWindowViewController, UIGes
             rightStack.trailingAnchor.constraint(equalTo: titleBar.trailingAnchor, constant: -148),
             rightStack.centerYAnchor.constraint(equalTo: titleBar.centerYAnchor)
         ])
+        rightStack.setContentCompressionResistancePriority(.required, for: .horizontal)
+        pinTitleTrailing(to: rightStack.leadingAnchor, constant: -10)
     }
 
     private func setupPDFAndCanvas() {

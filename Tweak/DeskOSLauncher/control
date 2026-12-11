@@ -1,6 +1,6 @@
 Package: com.deskos.launcher
 Name: DeskOSLauncher
-Version: 1.1.1
+Version: 1.1.2
 Architecture: iphoneos-arm64
 Description: Lightweight SpringBoard hook for Dopamine (iOS 15.8 Rootless) that auto-launches DeskOS on boot and Home button press, with safe escape back to stock SpringBoard.
 Maintainer: DeskOS

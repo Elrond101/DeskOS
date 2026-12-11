@@ -64,6 +64,8 @@ final class QuickNoteEditorViewController: DeskFloatingWindowViewController, UIT
             textView.trailingAnchor.constraint(equalTo: contentContainer.trailingAnchor),
             textView.bottomAnchor.constraint(equalTo: contentContainer.bottomAnchor)
         ])
+        wordCountLabel.setContentCompressionResistancePriority(.required, for: .horizontal)
+        pinTitleTrailing(to: wordCountLabel.leadingAnchor, constant: -10)
     }
 
     private func loadContent() {
