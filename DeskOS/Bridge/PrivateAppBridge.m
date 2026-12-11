@@ -87,10 +87,41 @@ static NSString *const kDeskOSTweakPrefsFallbackPath = @"/var/mobile/Library/Pre
     return [[appPath lastPathComponent] stringByDeletingPathExtension];
 }
 
++ (NSString *)deskOSDocumentsDir {
+    NSURL *docs = [[NSFileManager defaultManager] URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
+    return [docs.path stringByAppendingPathComponent:@"DeskOS"];
+}
+
 + (NSArray<DeskInstalledApp *> *)installedApplications {
     NSMutableArray<DeskInstalledApp *> *result = [NSMutableArray array];
     NSMutableSet<NSString *> *seenBundleIDs = [NSMutableSet set];
     NSString *selfBundleID = [[NSBundle mainBundle] bundleIdentifier] ?: @"com.deskos.ipad";
+
+    // Source 0 (Primary, 100% Sandbox-Proof): Read springboard_apps.json written directly by DeskOSLauncher inside SpringBoard!
+    NSString *sbJsonPath = [[self deskOSDocumentsDir] stringByAppendingPathComponent:@"springboard_apps.json"];
+    NSData *sbData = [NSData dataWithContentsOfFile:sbJsonPath];
+    if (sbData.length > 0) {
+        NSArray *arr = [NSJSONSerialization JSONObjectWithData:sbData options:0 error:nil];
+        if ([arr isKindOfClass:[NSArray class]] && arr.count > 0) {
+            for (NSDictionary *entry in arr) {
+                if (![entry isKindOfClass:[NSDictionary class]]) continue;
+                NSString *bid = entry[@"bundleID"];
+                NSString *name = entry[@"name"];
+                if (bid.length == 0 || [bid isEqualToString:selfBundleID] || [seenBundleIDs containsObject:bid]) continue;
+                [seenBundleIDs addObject:bid];
+
+                DeskInstalledApp *item = [[DeskInstalledApp alloc] init];
+                item.bundleIdentifier = bid;
+                item.displayName = name.length > 0 ? name : bid;
+                item.isSystemApp = [entry[@"isSystem"] boolValue];
+                [result addObject:item];
+            }
+            [result sortUsingComparator:^NSComparisonResult(DeskInstalledApp *a, DeskInstalledApp *b) {
+                return [a.displayName localizedCaseInsensitiveCompare:b.displayName];
+            }];
+            return result;
+        }
+    }
 
     NSSet<NSString *> *hiddenPrefixes = [NSSet setWithArray:@[
         @"com.apple.webapp",
@@ -283,13 +314,20 @@ static NSString *const kDeskOSTweakPrefsFallbackPath = @"/var/mobile/Library/Pre
 + (BOOL)launchApplicationWithBundleID:(NSString *)bundleID {
     if (bundleID.length == 0) return NO;
     Class workspaceClass = NSClassFromString(@"LSApplicationWorkspace");
-    if (!workspaceClass) return NO;
-
-    LSApplicationWorkspace *workspace = [workspaceClass defaultWorkspace];
-    if ([workspace respondsToSelector:@selector(openApplicationWithBundleID:)]) {
-        return [workspace openApplicationWithBundleID:bundleID];
+    if (workspaceClass) {
+        LSApplicationWorkspace *workspace = [workspaceClass defaultWorkspace];
+        if ([workspace respondsToSelector:@selector(openApplicationWithBundleID:)]) {
+            if ([workspace openApplicationWithBundleID:bundleID]) {
+                return YES;
+            }
+        }
     }
-    return NO;
+    // Fallback: ask DeskOSLauncher inside SpringBoard to launch the app directly
+    NSString *reqPath = [[self deskOSDocumentsDir] stringByAppendingPathComponent:@"launch_request.txt"];
+    [[NSFileManager defaultManager] createDirectoryAtPath:[self deskOSDocumentsDir] withIntermediateDirectories:YES attributes:nil error:nil];
+    [bundleID writeToFile:reqPath atomically:YES encoding:NSUTF8StringEncoding error:nil];
+    notify_post("com.deskos.launcher.launchApp");
+    return YES;
 }
 
 + (nullable UIImage *)iconForBundleID:(NSString *)bundleID {
@@ -390,9 +428,31 @@ static NSString *const kDeskOSTweakPrefsFallbackPath = @"/var/mobile/Library/Pre
     notify_post("com.deskos.launcher.deskOSActive");
 }
 
++ (void)requestSpringBoardAppListRefresh {
+    notify_post("com.deskos.launcher.requestAppList");
+}
+
++ (void)registerAppListReadyObserver:(void (^)(void))handler {
+    static int readyToken = 0;
+    static void (^latestHandler)(void) = nil;
+    latestHandler = [handler copy];
+    if (readyToken != 0) return;
+    notify_register_dispatch("com.deskos.launcher.appListReady", &readyToken, dispatch_get_main_queue(), ^(int token) {
+        if (latestHandler) {
+            latestHandler();
+        }
+    });
+}
+
 + (NSString *)diagnosticAppDiscoveryReport {
     NSMutableString *log = [NSMutableString string];
     NSFileManager *fm = [NSFileManager defaultManager];
+
+    // 0. Check SpringBoard-exported app list JSON
+    NSString *sbJsonPath = [[self deskOSDocumentsDir] stringByAppendingPathComponent:@"springboard_apps.json"];
+    NSData *sbData = [NSData dataWithContentsOfFile:sbJsonPath];
+    NSArray *sbArr = sbData ? [NSJSONSerialization JSONObjectWithData:sbData options:0 error:nil] : nil;
+    [log appendFormat:@"SpringBoard Bridge JSON: %lu apps\n", (unsigned long)sbArr.count];
 
     // 1. Check /Applications
     NSError *err = nil;

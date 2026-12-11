@@ -38,6 +38,10 @@ final class LaunchpadViewController: UIViewController,
         super.viewDidLoad()
         view.backgroundColor = UIColor(red: 0.07, green: 0.09, blue: 0.13, alpha: 0.94)
         setupUI()
+        PrivateAppBridge.registerAppListReadyObserver { [weak self] in
+            self?.loadApps()
+        }
+        PrivateAppBridge.requestSpringBoardAppListRefresh()
         loadApps()
     }
 

@@ -2,22 +2,34 @@
 //  Tweak.xm
 //  DeskOSLauncher (Dopamine Rootless / iOS 15.8)
 //
-//  Ultra-safe, zero-boot-overhead SpringBoard Home button hook:
-//  - NO boot or lockscreen hooks (prevents passcode/boot lag on A8X).
-//  - Single-press Home:
-//      * Inside DeskOS: minimizes all open DeskOS windows to reveal the DeskOS Desktop.
-//      * Inside other apps: returns directly to DeskOS.
-//  - Double-press Home:
-//      * Opens DeskOS iOS-style Minimized Windows Switcher.
-//  - Respects "返回原版 iPad 桌面" escape notification so user is never locked out.
+//  Ultra-safe, zero-boot-overhead SpringBoard companion tweak:
+//  - NO boot or lockscreen hooks (zero passcode/boot lag).
+//  - Exports the EXACT stock Home Screen app list (IconState.plist + LSApplicationWorkspace)
+//    directly into DeskOS's own Documents/DeskOS/springboard_apps.json (bypasses all sandbox issues!).
+//  - Handles Single-press Home (minimize all DeskOS windows / return to DeskOS from any app).
+//  - Handles Double-press Home (open DeskOS Minimized Windows Switcher).
+//  - Handles reliable app launching from DeskOS via SpringBoard native launchApplicationWithIdentifier.
 //
 
 #import <Foundation/Foundation.h>
 #import <UIKit/UIKit.h>
 #import <notify.h>
 
+@interface LSApplicationProxy : NSObject
++ (nullable instancetype)applicationProxyForIdentifier:(NSString *)identifier;
+@property (nonatomic, readonly) NSString *applicationIdentifier;
+@property (nonatomic, readonly) NSString *bundleIdentifier;
+@property (nonatomic, readonly) NSString *localizedName;
+@property (nonatomic, readonly) NSString *itemName;
+@property (nonatomic, readonly) NSString *applicationType;
+@property (nonatomic, readonly) NSArray<NSString *> *appTags;
+@property (nonatomic, readonly) NSURL *dataContainerURL;
+- (nullable NSString *)localizedNameForContext:(nullable id)context;
+@end
+
 @interface LSApplicationWorkspace : NSObject
 + (instancetype)defaultWorkspace;
+- (NSArray<LSApplicationProxy *> *)allInstalledApplications;
 - (BOOL)openApplicationWithBundleID:(NSString *)bundleID;
 @end
 
@@ -56,24 +68,150 @@ static NSString *currentFrontmostBundleID(void) {
     return nil;
 }
 
-static void launchDeskOSIfNeeded(void) {
-    if (!gEnabled || gTemporarilyYielded) {
-        return;
-    }
+static void launchAppByBundleID(NSString *bundleID) {
+    if (bundleID.length == 0) return;
     dispatch_async(dispatch_get_main_queue(), ^{
         SpringBoard *sb = (SpringBoard *)[UIApplication sharedApplication];
         BOOL launched = NO;
         if ([sb respondsToSelector:@selector(launchApplicationWithIdentifier:suspended:)]) {
-            launched = [sb launchApplicationWithIdentifier:kDeskOSBundleID suspended:NO];
+            launched = [sb launchApplicationWithIdentifier:bundleID suspended:NO];
         }
         if (!launched) {
             Class wsClass = NSClassFromString(@"LSApplicationWorkspace");
             if (wsClass) {
                 LSApplicationWorkspace *ws = [wsClass defaultWorkspace];
                 if ([ws respondsToSelector:@selector(openApplicationWithBundleID:)]) {
-                    [ws openApplicationWithBundleID:kDeskOSBundleID];
+                    [ws openApplicationWithBundleID:bundleID];
                 }
             }
+        }
+    });
+}
+
+static void launchDeskOSIfNeeded(void) {
+    if (!gEnabled || gTemporarilyYielded) {
+        return;
+    }
+    launchAppByBundleID(kDeskOSBundleID);
+}
+
+static NSString *deskOSDocumentsDir(void) {
+    Class proxyClass = NSClassFromString(@"LSApplicationProxy");
+    if (proxyClass && [proxyClass respondsToSelector:@selector(applicationProxyForIdentifier:)]) {
+        LSApplicationProxy *deskProxy = [proxyClass applicationProxyForIdentifier:kDeskOSBundleID];
+        if (deskProxy && [deskProxy respondsToSelector:@selector(dataContainerURL)]) {
+            NSString *container = deskProxy.dataContainerURL.path;
+            if (container.length > 0) {
+                return [container stringByAppendingPathComponent:@"Documents/DeskOS"];
+            }
+        }
+    }
+    return @"/var/mobile/Documents/DeskOS";
+}
+
+static void collectIconStateBundleIDs(id node, NSMutableOrderedSet<NSString *> *outIDs) {
+    if ([node isKindOfClass:[NSString class]]) {
+        NSString *s = (NSString *)node;
+        if (s.length > 0 && [s containsString:@"."]) {
+            [outIDs addObject:s];
+        }
+    } else if ([node isKindOfClass:[NSArray class]]) {
+        for (id child in (NSArray *)node) {
+            collectIconStateBundleIDs(child, outIDs);
+        }
+    } else if ([node isKindOfClass:[NSDictionary class]]) {
+        NSDictionary *d = (NSDictionary *)node;
+        if (d[@"buttonBar"]) collectIconStateBundleIDs(d[@"buttonBar"], outIDs);
+        if (d[@"iconLists"]) collectIconStateBundleIDs(d[@"iconLists"], outIDs);
+    }
+}
+
+/// Runs inside unsandboxed SpringBoard: reads exact Home Screen apps and writes JSON into DeskOS's Documents/DeskOS/
+static void exportHomeScreenAppsToDeskOS(void) {
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        NSString *targetDir = deskOSDocumentsDir();
+        [[NSFileManager defaultManager] createDirectoryAtPath:targetDir withIntermediateDirectories:YES attributes:nil error:nil];
+
+        NSMutableOrderedSet<NSString *> *homeIDs = [NSMutableOrderedSet orderedSet];
+        for (NSString *path in @[
+            @"/var/mobile/Library/SpringBoard/IconState.plist",
+            @"/var/mobile/Library/SpringBoard/DesiredIconState.plist"
+        ]) {
+            NSDictionary *iconState = [NSDictionary dictionaryWithContentsOfFile:path];
+            if ([iconState isKindOfClass:[NSDictionary class]]) {
+                collectIconStateBundleIDs(iconState, homeIDs);
+                if (homeIDs.count > 0) break;
+            }
+        }
+
+        // Also index LSApplicationWorkspace for accurate localized names & any brand-new apps
+        NSMutableDictionary<NSString *, LSApplicationProxy *> *proxyMap = [NSMutableDictionary dictionary];
+        Class wsClass = NSClassFromString(@"LSApplicationWorkspace");
+        if (wsClass) {
+            LSApplicationWorkspace *ws = [wsClass defaultWorkspace];
+            if ([ws respondsToSelector:@selector(allInstalledApplications)]) {
+                for (LSApplicationProxy *p in [ws allInstalledApplications]) {
+                    NSString *bid = [p respondsToSelector:@selector(applicationIdentifier)] ? p.applicationIdentifier : p.bundleIdentifier;
+                    if (bid.length > 0) {
+                        proxyMap[bid] = p;
+                    }
+                }
+            }
+        }
+
+        // If IconState.plist was empty for any reason, populate from LSApplicationWorkspace (excluding hidden/internal)
+        if (homeIDs.count == 0) {
+            for (NSString *bid in proxyMap) {
+                LSApplicationProxy *p = proxyMap[bid];
+                if ([p respondsToSelector:@selector(appTags)] && [p.appTags containsObject:@"hidden"]) continue;
+                NSString *appType = [p respondsToSelector:@selector(applicationType)] ? p.applicationType : @"";
+                if ([appType isEqualToString:@"Internal"]) continue;
+                [homeIDs addObject:bid];
+            }
+        }
+
+        Class proxyClass = NSClassFromString(@"LSApplicationProxy");
+        NSMutableArray<NSDictionary *> *exportList = [NSMutableArray array];
+
+        for (NSString *bid in homeIDs) {
+            if ([bid isEqualToString:kDeskOSBundleID]) continue;
+
+            LSApplicationProxy *proxy = proxyMap[bid];
+            if (!proxy && proxyClass && [proxyClass respondsToSelector:@selector(applicationProxyForIdentifier:)]) {
+                proxy = [proxyClass applicationProxyForIdentifier:bid];
+            }
+
+            NSString *name = nil;
+            BOOL isSystem = [bid hasPrefix:@"com.apple."];
+            if (proxy) {
+                NSString *appType = [proxy respondsToSelector:@selector(applicationType)] ? proxy.applicationType : nil;
+                if ([appType isEqualToString:@"System"]) isSystem = YES;
+                if ([proxy respondsToSelector:@selector(localizedNameForContext:)]) {
+                    name = [proxy localizedNameForContext:nil];
+                }
+                if (name.length == 0 && [proxy respondsToSelector:@selector(localizedName)]) {
+                    name = proxy.localizedName;
+                }
+                if (name.length == 0 && [proxy respondsToSelector:@selector(itemName)]) {
+                    name = proxy.itemName;
+                }
+            }
+            if (name.length == 0) {
+                name = [bid componentsSeparatedByString:@"."].lastObject ?: bid;
+            }
+
+            [exportList addObject:@{
+                @"bundleID": bid,
+                @"name": name,
+                @"isSystem": @(isSystem)
+            }];
+        }
+
+        NSData *jsonData = [NSJSONSerialization dataWithJSONObject:exportList options:0 error:nil];
+        if (jsonData) {
+            NSString *outPath = [targetDir stringByAppendingPathComponent:@"springboard_apps.json"];
+            [jsonData writeToFile:outPath atomically:YES];
+            notify_post("com.deskos.launcher.appListReady");
         }
     });
 }
@@ -84,11 +222,9 @@ static void launchDeskOSIfNeeded(void) {
     if (gEnabled && !gTemporarilyYielded) {
         NSString *frontID = currentFrontmostBundleID();
         if ([frontID isEqualToString:kDeskOSBundleID]) {
-            // Minimize all open DeskOS windows and reveal DeskOS desktop
             notify_post("com.deskos.launcher.minimizeAllWindows");
             return;
         }
-        // Only intercept when returning from another app (not while locked on SpringBoard)
         if (frontID.length > 0) {
             launchDeskOSIfNeeded();
             return;
@@ -137,5 +273,21 @@ static void launchDeskOSIfNeeded(void) {
     notify_register_dispatch("com.deskos.launcher.deskOSActive", &activeToken, dispatch_get_main_queue(), ^(int token) {
         reloadPreferences();
         gTemporarilyYielded = NO;
+        exportHomeScreenAppsToDeskOS();
+    });
+
+    int reqAppsToken = 0;
+    notify_register_dispatch("com.deskos.launcher.requestAppList", &reqAppsToken, dispatch_get_main_queue(), ^(int token) {
+        exportHomeScreenAppsToDeskOS();
+    });
+
+    int launchToken = 0;
+    notify_register_dispatch("com.deskos.launcher.launchApp", &launchToken, dispatch_get_main_queue(), ^(int token) {
+        NSString *reqPath = [deskOSDocumentsDir() stringByAppendingPathComponent:@"launch_request.txt"];
+        NSString *bid = [[NSString stringWithContentsOfFile:reqPath encoding:NSUTF8StringEncoding error:nil]
+                         stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (bid.length > 0) {
+            launchAppByBundleID(bid);
+        }
     });
 }

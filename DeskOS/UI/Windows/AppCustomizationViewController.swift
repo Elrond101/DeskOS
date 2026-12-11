@@ -45,6 +45,10 @@ final class AppCustomizationViewController: UIViewController, UITableViewDataSou
         navigationItem.rightBarButtonItem = UIBarButtonItem(title: "完成", style: .done, target: self, action: #selector(didTapDone))
 
         setupUI()
+        PrivateAppBridge.registerAppListReadyObserver { [weak self] in
+            self?.loadApps()
+        }
+        PrivateAppBridge.requestSpringBoardAppListRefresh()
         loadApps()
     }
 

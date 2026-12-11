@@ -55,6 +55,12 @@ NS_ASSUME_NONNULL_BEGIN
 /// Notifies DeskOSLauncher tweak that DeskOS has become active again (resets temporary SpringBoard yield).
 + (void)notifyDeskOSBecameActive;
 
+/// Asks DeskOSLauncher (running inside SpringBoard) to refresh Documents/DeskOS/springboard_apps.json.
++ (void)requestSpringBoardAppListRefresh;
+
+/// Registers observer called when SpringBoard finishes writing springboard_apps.json.
++ (void)registerAppListReadyObserver:(void (^)(void))handler;
+
 /// Returns a human-readable diagnostic report of all app discovery sources & any filesystem errors.
 + (NSString *)diagnosticAppDiscoveryReport;
 
