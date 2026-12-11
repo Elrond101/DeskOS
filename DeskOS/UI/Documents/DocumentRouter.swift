@@ -2,17 +2,16 @@
 //  DocumentRouter.swift
 //  DeskOS
 //
-//  Routes files to Built-in PDF/PencilKit Reader, QuickNote Editor, Native QuickLook,
-//  or External Apps (GoodNotes / Notability / MarginNote / WPS / Office) via Open-In.
+//  Routes files & folders into DeskWindowManager multi-window containers (supporting split-screen,
+//  minimize, maximize/portrait-shrink) or external apps via Open-In.
 //
 
 import UIKit
 import QuickLook
 
-final class DocumentRouter: NSObject, QLPreviewControllerDataSource, UIDocumentInteractionControllerDelegate {
+final class DocumentRouter: NSObject, UIDocumentInteractionControllerDelegate {
     static let shared = DocumentRouter()
 
-    private var previewURL: URL?
     private var interactionController: UIDocumentInteractionController?
     private weak var presenterVC: UIViewController?
 
@@ -23,9 +22,7 @@ final class DocumentRouter: NSObject, QLPreviewControllerDataSource, UIDocumentI
     func open(item: DeskFileItem, from presenter: UIViewController, overrideMode: DocumentOpenMode? = nil, sourceView: UIView? = nil) {
         if item.isDirectory {
             let finder = FinderWindowViewController(directoryURL: item.url)
-            finder.modalPresentationStyle = .overFullScreen
-            finder.modalTransitionStyle = .crossDissolve
-            presenter.present(finder, animated: true)
+            DeskWindowManager.shared.openWindow(finder)
             return
         }
 
@@ -41,14 +38,10 @@ final class DocumentRouter: NSObject, QLPreviewControllerDataSource, UIDocumentI
             switch item.kind {
             case .pdf:
                 let reader = PDFNoteReaderViewController(fileURL: item.url)
-                reader.modalPresentationStyle = .overFullScreen
-                reader.modalTransitionStyle = .crossDissolve
-                presenter.present(reader, animated: true)
+                DeskWindowManager.shared.openWindow(reader)
             case .note:
                 let editor = QuickNoteEditorViewController(fileURL: item.url)
-                editor.modalPresentationStyle = .overFullScreen
-                editor.modalTransitionStyle = .crossDissolve
-                presenter.present(editor, animated: true)
+                DeskWindowManager.shared.openWindow(editor)
             default:
                 presentQuickLook(url: item.url, from: presenter)
             }
@@ -60,11 +53,8 @@ final class DocumentRouter: NSObject, QLPreviewControllerDataSource, UIDocumentI
     }
 
     func presentQuickLook(url: URL, from presenter: UIViewController) {
-        self.previewURL = url
-        let ql = QLPreviewController()
-        ql.dataSource = self
-        ql.modalPresentationStyle = .fullScreen
-        presenter.present(ql, animated: true)
+        let qlWindow = QuickLookWindowViewController(fileURL: url)
+        DeskWindowManager.shared.openWindow(qlWindow)
     }
 
     func presentOpenInExternalApp(url: URL, from presenter: UIViewController, sourceView: UIView? = nil) {
@@ -83,16 +73,6 @@ final class DocumentRouter: NSObject, QLPreviewControllerDataSource, UIDocumentI
         }
     }
 
-    // MARK: - QLPreviewControllerDataSource
-    func numberOfPreviewItems(in controller: QLPreviewController) -> Int {
-        previewURL == nil ? 0 : 1
-    }
-
-    func previewController(_ controller: QLPreviewController, previewItemAt index: Int) -> QLPreviewItem {
-        (previewURL! as NSURL)
-    }
-
-    // MARK: - UIDocumentInteractionControllerDelegate
     func documentInteractionControllerViewControllerForPreview(_ controller: UIDocumentInteractionController) -> UIViewController {
         presenterVC ?? UIApplication.shared.windows.first?.rootViewController ?? UIViewController()
     }

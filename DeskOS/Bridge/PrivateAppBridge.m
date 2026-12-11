@@ -17,13 +17,16 @@
 @property (nonatomic, readonly) NSString *applicationIdentifier;
 @property (nonatomic, readonly) NSString *bundleIdentifier;
 @property (nonatomic, readonly) NSString *localizedName;
+@property (nonatomic, readonly) NSString *itemName;
 @property (nonatomic, readonly) NSString *applicationType;
 @property (nonatomic, readonly) NSArray<NSString *> *appTags;
+- (nullable NSString *)localizedNameForContext:(nullable id)context;
 @end
 
 @interface LSApplicationWorkspace : NSObject
 + (instancetype)defaultWorkspace;
 - (NSArray<LSApplicationProxy *> *)allInstalledApplications;
+- (NSArray<LSApplicationProxy *> *)allApplications;
 - (BOOL)openApplicationWithBundleID:(NSString *)bundleID;
 @end
 
@@ -46,11 +49,16 @@ static NSString *const kDeskOSTweakPrefsFallbackPath = @"/var/mobile/Library/Pre
     }
 
     LSApplicationWorkspace *workspace = [workspaceClass defaultWorkspace];
-    if (![workspace respondsToSelector:@selector(allInstalledApplications)]) {
+    NSArray *apps = nil;
+    if ([workspace respondsToSelector:@selector(allInstalledApplications)]) {
+        apps = [workspace allInstalledApplications];
+    }
+    if (apps.count == 0 && [workspace respondsToSelector:@selector(allApplications)]) {
+        apps = [workspace allApplications];
+    }
+    if (apps.count == 0) {
         return result;
     }
-
-    NSArray *apps = [workspace allInstalledApplications];
     NSSet<NSString *> *hiddenPrefixes = [NSSet setWithArray:@[
         @"com.apple.webapp",
         @"com.apple.diagnostic",
@@ -109,7 +117,16 @@ static NSString *const kDeskOSTweakPrefsFallbackPath = @"/var/mobile/Library/Pre
             continue;
         }
 
-        NSString *name = [proxy respondsToSelector:@selector(localizedName)] ? proxy.localizedName : nil;
+        NSString *name = nil;
+        if ([proxy respondsToSelector:@selector(localizedNameForContext:)]) {
+            name = [proxy localizedNameForContext:nil];
+        }
+        if (name.length == 0 && [proxy respondsToSelector:@selector(localizedName)]) {
+            name = proxy.localizedName;
+        }
+        if (name.length == 0 && [proxy respondsToSelector:@selector(itemName)]) {
+            name = proxy.itemName;
+        }
         if (name.length == 0) {
             name = [bundleID componentsSeparatedByString:@"."].lastObject ?: bundleID;
         }
@@ -214,6 +231,16 @@ static NSString *const kDeskOSTweakPrefsFallbackPath = @"/var/mobile/Library/Pre
             *availableMB = 0.0;
         }
     }
+}
+
++ (void)registerDoubleHomeSwitcherObserver:(void (^)(void))handler {
+    static int switcherToken = 0;
+    if (switcherToken != 0) return;
+    notify_register_dispatch("com.deskos.launcher.toggleMinimizedSwitcher", &switcherToken, dispatch_get_main_queue(), ^(int token) {
+        if (handler) {
+            handler();
+        }
+    });
 }
 
 @end

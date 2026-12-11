@@ -16,6 +16,7 @@ protocol DesktopMenuBarDelegate: AnyObject {
     func menuBarDidRequestExitToSpringBoard()
     func menuBarDidRequestChangeWallpaper()
     func menuBarDidRequestCustomizeApps()
+    func menuBarDidRequestMinimizedSwitcher()
 }
 
 final class DesktopMenuBarView: UIView {
@@ -23,6 +24,7 @@ final class DesktopMenuBarView: UIView {
 
     private let leftStack = UIStackView()
     private let rightStack = UIStackView()
+    private let minimizedButton = UIButton(type: .system)
     private let ramLabel = UILabel()
     private let batteryLabel = UILabel()
     private let clockLabel = UILabel()
@@ -122,6 +124,11 @@ final class DesktopMenuBarView: UIView {
         leftStack.addArrangedSubview(viewMenuBtn)
 
         // Right Status Items
+        minimizedButton.setTitle("窗口", for: .normal)
+        minimizedButton.titleLabel?.font = .systemFont(ofSize: 12, weight: .semibold)
+        minimizedButton.setTitleColor(DeskTheme.accentColor, for: .normal)
+        minimizedButton.addTarget(self, action: #selector(didTapMinimizedSwitcher), for: .touchUpInside)
+
         let searchBtn = UIButton(type: .system)
         let searchImg = UIImage(systemName: "magnifyingglass", withConfiguration: UIImage.SymbolConfiguration(pointSize: 12, weight: .semibold))
         searchBtn.setImage(searchImg, for: .normal)
@@ -137,6 +144,7 @@ final class DesktopMenuBarView: UIView {
         clockLabel.font = .monospacedDigitSystemFont(ofSize: 12.5, weight: .semibold)
         clockLabel.textColor = DeskTheme.primaryText
 
+        rightStack.addArrangedSubview(minimizedButton)
         rightStack.addArrangedSubview(searchBtn)
         rightStack.addArrangedSubview(ramLabel)
         rightStack.addArrangedSubview(batteryLabel)
@@ -185,9 +193,15 @@ final class DesktopMenuBarView: UIView {
         }
         let mem = DeskMemoryOptimizer.shared.processMemoryMB()
         ramLabel.text = String(format: "RAM %.0fMB", mem)
+        let minCount = DeskWindowManager.shared.minimizedEntries.count
+        minimizedButton.setTitle(minCount > 0 ? "多任务(\(minCount))" : "多任务", for: .normal)
     }
 
     @objc private func didTapSpotlight() {
         delegate?.menuBarDidRequestSpotlight()
+    }
+
+    @objc private func didTapMinimizedSwitcher() {
+        delegate?.menuBarDidRequestMinimizedSwitcher()
     }
 }

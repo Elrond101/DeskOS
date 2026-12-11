@@ -114,13 +114,13 @@ final class FinderWindowViewController: DeskFloatingWindowViewController,
         contentContainer.addSubview(emptyHintLabel)
 
         NSLayoutConstraint.activate([
-            backButton.leadingAnchor.constraint(equalTo: titleBar.leadingAnchor, constant: 90),
+            backButton.leadingAnchor.constraint(equalTo: titleBar.leadingAnchor, constant: 10),
             backButton.centerYAnchor.constraint(equalTo: titleBar.centerYAnchor),
 
-            addBtn.trailingAnchor.constraint(equalTo: titleBar.trailingAnchor, constant: -14),
+            addBtn.trailingAnchor.constraint(equalTo: titleBar.trailingAnchor, constant: -148),
             addBtn.centerYAnchor.constraint(equalTo: titleBar.centerYAnchor),
 
-            emptyTrashButton.trailingAnchor.constraint(equalTo: addBtn.leadingAnchor, constant: -12),
+            emptyTrashButton.trailingAnchor.constraint(equalTo: addBtn.leadingAnchor, constant: -10),
             emptyTrashButton.centerYAnchor.constraint(equalTo: titleBar.centerYAnchor),
 
             dragBlurOverlay.topAnchor.constraint(equalTo: contentContainer.topAnchor),
@@ -180,9 +180,7 @@ final class FinderWindowViewController: DeskFloatingWindowViewController,
             let name = alert.textFields?.first?.text ?? "未命名笔记"
             if let url = DeskFileManager.shared.createNote(named: name, in: self.currentDirectoryURL) {
                 let editor = QuickNoteEditorViewController(fileURL: url)
-                editor.modalPresentationStyle = .overFullScreen
-                editor.modalTransitionStyle = .crossDissolve
-                self.present(editor, animated: true)
+                DeskWindowManager.shared.openWindow(editor)
             }
         })
         present(alert, animated: true)
@@ -197,9 +195,7 @@ final class FinderWindowViewController: DeskFloatingWindowViewController,
             let name = alert.textFields?.first?.text ?? "手写笔记本"
             if let url = DeskFileManager.shared.createBlankPDFNotebook(named: name, pageCount: 5, ruled: true, in: self.currentDirectoryURL) {
                 let reader = PDFNoteReaderViewController(fileURL: url)
-                reader.modalPresentationStyle = .overFullScreen
-                reader.modalTransitionStyle = .crossDissolve
-                self.present(reader, animated: true)
+                DeskWindowManager.shared.openWindow(reader)
             }
         })
         present(alert, animated: true)
@@ -327,11 +323,18 @@ final class FinderWindowViewController: DeskFloatingWindowViewController,
 
     func collectionView(_ collectionView: UICollectionView, dropSessionDidUpdate session: UIDropSession, withDestinationIndexPath destinationIndexPath: IndexPath?) -> UICollectionViewDropProposal {
         clearHoverStates()
+        let dragged = session.items.first?.localObject as? DeskFileItem
+
+        // Dropping onto empty area inside another Finder window moves the file into this folder
         guard let dest = destinationIndexPath, dest.item < items.count else {
+            if let dragged = dragged, dragged.url.deletingLastPathComponent() != currentDirectoryURL {
+                return UICollectionViewDropProposal(operation: .move, intent: .unspecified)
+            }
             return UICollectionViewDropProposal(operation: .cancel)
         }
+
         let target = items[dest.item]
-        if let dragged = session.items.first?.localObject as? DeskFileItem, dragged.url == target.url {
+        if let dragged = dragged, dragged.url == target.url {
             return UICollectionViewDropProposal(operation: .cancel)
         }
         if let cell = collectionView.cellForItem(at: dest) as? DesktopIconCell {
@@ -346,20 +349,28 @@ final class FinderWindowViewController: DeskFloatingWindowViewController,
 
     func collectionView(_ collectionView: UICollectionView, performDropWith coordinator: UICollectionViewDropCoordinator) {
         clearHoverStates()
-        guard let dest = coordinator.destinationIndexPath, dest.item < items.count else { return }
-        let target = items[dest.item]
-
-        for dropItem in coordinator.items {
-            guard let dragged = dropItem.dragItem.localObject as? DeskFileItem, dragged.url != target.url else { continue }
-            if target.isDirectory {
-                _ = DeskFileManager.shared.moveItem(at: dragged.url, toDirectory: target.url)
-            } else {
-                _ = DeskFileManager.shared.mergeItemsIntoNewFolder(
-                    firstURL: target.url,
-                    secondURL: dragged.url,
-                    folderName: "新建文件夹",
-                    in: currentDirectoryURL
-                )
+        if let dest = coordinator.destinationIndexPath, dest.item < items.count {
+            let target = items[dest.item]
+            for dropItem in coordinator.items {
+                guard let dragged = dropItem.dragItem.localObject as? DeskFileItem, dragged.url != target.url else { continue }
+                if target.isDirectory {
+                    _ = DeskFileManager.shared.moveItem(at: dragged.url, toDirectory: target.url)
+                } else {
+                    _ = DeskFileManager.shared.mergeItemsIntoNewFolder(
+                        firstURL: target.url,
+                        secondURL: dragged.url,
+                        folderName: "新建文件夹",
+                        in: currentDirectoryURL
+                    )
+                }
+            }
+        } else {
+            // Dropped onto empty space of this Finder window -> move into currentDirectoryURL
+            for dropItem in coordinator.items {
+                guard let dragged = dropItem.dragItem.localObject as? DeskFileItem else { continue }
+                if dragged.url.deletingLastPathComponent() != currentDirectoryURL {
+                    _ = DeskFileManager.shared.moveItem(at: dragged.url, toDirectory: currentDirectoryURL)
+                }
             }
         }
     }

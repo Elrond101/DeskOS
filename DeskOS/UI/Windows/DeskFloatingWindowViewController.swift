@@ -2,83 +2,75 @@
 //  DeskFloatingWindowViewController.swift
 //  DeskOS
 //
-//  Reusable macOS-style floating window container providing:
-//  - Red (Close), Yellow (Shrink to fixed compact draggable size / Restore), Green (Maximize / Restore)
-//  - Smooth title-bar dragging across the desktop
+//  Multi-window container with unmistakable Windows-style controls:
+//  - Minimize (—), Maximize/Restore Toggle (□ / ❐), Close (✕) — large finger-friendly buttons
+//  - Portrait-proportioned shrunk floating window (freely draggable)
+//  - Windows-style Left / Right edge snap split-screen for documents & folders
 //
 
 import UIKit
 
 enum DeskWindowSizeState {
-    case normal
-    case shrunk
+    case portraitFloating
     case maximized
+    case splitLeft
+    case splitRight
 }
 
 class DeskFloatingWindowViewController: UIViewController {
 
-    let windowCard = UIView()
     let titleBar = UIView()
     let windowTitleLabel = UILabel()
     let contentContainer = UIView()
 
-    private(set) var windowState: DeskWindowSizeState = .normal
-    private var didLayoutInitialFrame = false
+    private let minimizeButton = UIButton(type: .system)
+    private let maxRestoreButton = UIButton(type: .system)
+    private let closeButton = UIButton(type: .system)
+
+    private(set) var windowState: DeskWindowSizeState = .portraitFloating
     private var dragStartOrigin: CGPoint = .zero
-    private var savedFloatingOrigin: CGPoint?
+    private var currentSnapSide: DeskWindowManager.SnapSide = .none
 
-    var normalWindowSize: CGSize { CGSize(width: 800, height: 560) }
-    var shrunkWindowSize: CGSize { CGSize(width: 540, height: 390) }
+    /// Portrait-oriented shrunk floating size (comfortable vertical ratio on 1024x768 landscape iPad)
+    var portraitFloatingSize: CGSize { CGSize(width: 440, height: 590) }
     var startsMaximized: Bool { false }
-
-    override var prefersStatusBarHidden: Bool { true }
+    var supportsSplitScreen: Bool { true }
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = UIColor(white: 0, alpha: 0.24)
         setupWindowChrome()
     }
 
-    override func viewDidLayoutSubviews() {
-        super.viewDidLayoutSubviews()
-        guard view.bounds.width > 100 && view.bounds.height > 100 else { return }
-        if !didLayoutInitialFrame {
-            didLayoutInitialFrame = true
-            windowState = startsMaximized ? .maximized : .normal
-            applyWindowFrame(animated: false)
-        } else if windowState == .maximized {
-            applyWindowFrame(animated: false)
-        }
+    func windowWillClose() {
+        // Subclasses override to save state
+    }
+
+    func applyInitialFrame(in workspaceBounds: CGRect, cascadeOffset: CGFloat) {
+        windowState = startsMaximized ? .maximized : .portraitFloating
+        applyWindowState(in: workspaceBounds, cascadeOffset: cascadeOffset, animated: false)
     }
 
     private func setupWindowChrome() {
-        let bgTap = UITapGestureRecognizer(target: self, action: #selector(handleBackdropTap(_:)))
-        bgTap.cancelsTouchesInView = false
-        view.addGestureRecognizer(bgTap)
+        view.backgroundColor = DeskTheme.windowBodyBackground
+        view.layer.cornerRadius = 16
+        view.layer.cornerCurve = .continuous
+        view.layer.borderWidth = 1.0
+        view.layer.borderColor = UIColor(white: 1.0, alpha: 0.22).cgColor
+        view.clipsToBounds = true
 
-        windowCard.backgroundColor = DeskTheme.windowBodyBackground
-        windowCard.layer.cornerRadius = 18
-        windowCard.layer.cornerCurve = .continuous
-        windowCard.layer.borderWidth = 1.0
-        windowCard.layer.borderColor = DeskTheme.hairlineBorder.cgColor
-        windowCard.clipsToBounds = true
-        view.addSubview(windowCard)
+        // Tap anywhere on window to focus / bring to front
+        let focusTap = UITapGestureRecognizer(target: self, action: #selector(handleFocusTap))
+        focusTap.cancelsTouchesInView = false
+        view.addGestureRecognizer(focusTap)
 
         titleBar.backgroundColor = DeskTheme.windowChromeBackground
         titleBar.translatesAutoresizingMaskIntoConstraints = false
-        windowCard.addSubview(titleBar)
+        view.addSubview(titleBar)
 
-        // macOS Traffic Lights: Red (Close), Yellow (Shrink), Green (Maximize)
-        let redDot = makeTrafficDot(color: UIColor(red: 1.0, green: 0.37, blue: 0.34, alpha: 1), action: #selector(didTapCloseWindow))
-        let yellowDot = makeTrafficDot(color: UIColor(red: 1.0, green: 0.74, blue: 0.18, alpha: 1), action: #selector(didTapShrinkWindow))
-        let greenDot = makeTrafficDot(color: UIColor(red: 0.16, green: 0.80, blue: 0.26, alpha: 1), action: #selector(didTapMaximizeWindow))
-
-        let dotsStack = UIStackView(arrangedSubviews: [redDot, yellowDot, greenDot])
-        dotsStack.axis = .horizontal
-        dotsStack.spacing = 8
-        dotsStack.alignment = .center
-        dotsStack.translatesAutoresizingMaskIntoConstraints = false
-        titleBar.addSubview(dotsStack)
+        let titleBottomLine = UIView()
+        titleBottomLine.backgroundColor = DeskTheme.hairlineBorder
+        titleBottomLine.translatesAutoresizingMaskIntoConstraints = false
+        titleBar.addSubview(titleBottomLine)
 
         windowTitleLabel.font = .systemFont(ofSize: 14.5, weight: .semibold)
         windowTitleLabel.textColor = DeskTheme.primaryText
@@ -86,118 +78,122 @@ class DeskFloatingWindowViewController: UIViewController {
         windowTitleLabel.translatesAutoresizingMaskIntoConstraints = false
         titleBar.addSubview(windowTitleLabel)
 
+        // Finger-friendly, unmistakable Windows-style 3 buttons (38x32 pt each)
+        configureControlButton(minimizeButton, symbol: "minus", tint: DeskTheme.primaryText, bg: UIColor(white: 1, alpha: 0.08), action: #selector(didTapMinimizeWindow))
+        configureControlButton(maxRestoreButton, symbol: "square", tint: DeskTheme.primaryText, bg: UIColor(white: 1, alpha: 0.08), action: #selector(didTapToggleMaxRestore))
+        configureControlButton(closeButton, symbol: "xmark", tint: .white, bg: UIColor(red: 0.88, green: 0.26, blue: 0.24, alpha: 0.90), action: #selector(didTapCloseWindow))
+
+        let controlsStack = UIStackView(arrangedSubviews: [minimizeButton, maxRestoreButton, closeButton])
+        controlsStack.axis = .horizontal
+        controlsStack.spacing = 6
+        controlsStack.alignment = .center
+        controlsStack.translatesAutoresizingMaskIntoConstraints = false
+        titleBar.addSubview(controlsStack)
+
         contentContainer.backgroundColor = .clear
         contentContainer.translatesAutoresizingMaskIntoConstraints = false
-        windowCard.addSubview(contentContainer)
+        view.addSubview(contentContainer)
 
         NSLayoutConstraint.activate([
-            titleBar.topAnchor.constraint(equalTo: windowCard.topAnchor),
-            titleBar.leadingAnchor.constraint(equalTo: windowCard.leadingAnchor),
-            titleBar.trailingAnchor.constraint(equalTo: windowCard.trailingAnchor),
-            titleBar.heightAnchor.constraint(equalToConstant: 46),
+            titleBar.topAnchor.constraint(equalTo: view.topAnchor),
+            titleBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            titleBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            titleBar.heightAnchor.constraint(equalToConstant: 48),
 
-            dotsStack.leadingAnchor.constraint(equalTo: titleBar.leadingAnchor, constant: 16),
-            dotsStack.centerYAnchor.constraint(equalTo: titleBar.centerYAnchor),
+            titleBottomLine.leadingAnchor.constraint(equalTo: titleBar.leadingAnchor),
+            titleBottomLine.trailingAnchor.constraint(equalTo: titleBar.trailingAnchor),
+            titleBottomLine.bottomAnchor.constraint(equalTo: titleBar.bottomAnchor),
+            titleBottomLine.heightAnchor.constraint(equalToConstant: 0.5),
 
-            windowTitleLabel.centerXAnchor.constraint(equalTo: titleBar.centerXAnchor),
+            controlsStack.trailingAnchor.constraint(equalTo: titleBar.trailingAnchor, constant: -10),
+            controlsStack.centerYAnchor.constraint(equalTo: titleBar.centerYAnchor),
+
+            windowTitleLabel.leadingAnchor.constraint(equalTo: titleBar.leadingAnchor, constant: 14),
             windowTitleLabel.centerYAnchor.constraint(equalTo: titleBar.centerYAnchor),
-            windowTitleLabel.widthAnchor.constraint(lessThanOrEqualTo: titleBar.widthAnchor, multiplier: 0.45),
+            windowTitleLabel.trailingAnchor.constraint(lessThanOrEqualTo: controlsStack.leadingAnchor, constant: -10),
 
             contentContainer.topAnchor.constraint(equalTo: titleBar.bottomAnchor),
-            contentContainer.leadingAnchor.constraint(equalTo: windowCard.leadingAnchor),
-            contentContainer.trailingAnchor.constraint(equalTo: windowCard.trailingAnchor),
-            contentContainer.bottomAnchor.constraint(equalTo: windowCard.bottomAnchor)
+            contentContainer.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            contentContainer.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            contentContainer.bottomAnchor.constraint(equalTo: view.bottomAnchor)
         ])
 
-        // Drag title bar to move window smoothly
         let pan = UIPanGestureRecognizer(target: self, action: #selector(handleTitleBarPan(_:)))
         titleBar.addGestureRecognizer(pan)
 
-        // Double-tap title bar to toggle maximize
-        let dblTap = UITapGestureRecognizer(target: self, action: #selector(didTapMaximizeWindow))
+        let dblTap = UITapGestureRecognizer(target: self, action: #selector(didTapToggleMaxRestore))
         dblTap.numberOfTapsRequired = 2
         titleBar.addGestureRecognizer(dblTap)
     }
 
-    private func makeTrafficDot(color: UIColor, action: Selector) -> UIButton {
-        let btn = UIButton(type: .custom)
-        btn.backgroundColor = color
-        btn.layer.cornerRadius = 7.5
+    private func configureControlButton(_ btn: UIButton, symbol: String, tint: UIColor, bg: UIColor, action: Selector) {
+        let cfg = UIImage.SymbolConfiguration(pointSize: 13.5, weight: .bold)
+        btn.setImage(UIImage(systemName: symbol, withConfiguration: cfg), for: .normal)
+        btn.tintColor = tint
+        btn.backgroundColor = bg
+        btn.layer.cornerRadius = 8
+        btn.layer.cornerCurve = .continuous
         btn.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
-            btn.widthAnchor.constraint(equalToConstant: 15),
-            btn.heightAnchor.constraint(equalToConstant: 15)
+            btn.widthAnchor.constraint(equalToConstant: 38),
+            btn.heightAnchor.constraint(equalToConstant: 32)
         ])
         btn.addTarget(self, action: action, for: .touchUpInside)
-        return btn
     }
 
-    @objc private func handleBackdropTap(_ gesture: UITapGestureRecognizer) {
-        let loc = gesture.location(in: view)
-        if !windowCard.frame.contains(loc) && windowState != .shrunk {
-            didTapCloseWindow()
-        }
+    private func updateMaxRestoreIcon() {
+        let symbol = (windowState == .maximized) ? "square.on.square" : "square"
+        let cfg = UIImage.SymbolConfiguration(pointSize: 13.5, weight: .bold)
+        maxRestoreButton.setImage(UIImage(systemName: symbol, withConfiguration: cfg), for: .normal)
+    }
+
+    @objc private func handleFocusTap() {
+        DeskWindowManager.shared.bringToFront(self)
+    }
+
+    @objc func didTapMinimizeWindow() {
+        DeskWindowManager.shared.minimizeWindow(self)
+    }
+
+    @objc func didTapToggleMaxRestore() {
+        DeskWindowManager.shared.bringToFront(self)
+        windowState = (windowState == .maximized) ? .portraitFloating : .maximized
+        applyWindowState(in: DeskWindowManager.shared.workspaceBounds, cascadeOffset: 0, animated: true)
     }
 
     @objc func didTapCloseWindow() {
-        dismiss(animated: true)
+        DeskWindowManager.shared.closeWindow(self)
     }
 
-    @objc func didTapShrinkWindow() {
-        windowState = (windowState == .shrunk) ? .normal : .shrunk
-        applyWindowFrame(animated: true)
-    }
-
-    @objc func didTapMaximizeWindow() {
-        windowState = (windowState == .maximized) ? .normal : .maximized
-        applyWindowFrame(animated: true)
-    }
-
-    private func applyWindowFrame(animated: Bool) {
-        let bounds = view.bounds
+    private func applyWindowState(in bounds: CGRect, cascadeOffset: CGFloat, animated: Bool) {
         let targetFrame: CGRect
         let cornerRadius: CGFloat
 
         switch windowState {
         case .maximized:
-            targetFrame = CGRect(
-                x: 0,
-                y: DeskTheme.menuBarHeight,
-                width: bounds.width,
-                height: bounds.height - DeskTheme.menuBarHeight
-            )
+            targetFrame = bounds
             cornerRadius = 0
-        case .shrunk:
-            let sz = CGSize(
-                width: min(shrunkWindowSize.width, bounds.width - 24),
-                height: min(shrunkWindowSize.height, bounds.height - DeskTheme.menuBarHeight - 24)
-            )
-            let origin = savedFloatingOrigin ?? CGPoint(
-                x: (bounds.width - sz.width) / 2,
-                y: max(DeskTheme.menuBarHeight + 16, (bounds.height - sz.height) / 2)
-            )
-            targetFrame = clampFrame(CGRect(origin: origin, size: sz))
-            cornerRadius = 18
-        case .normal:
-            let sz = CGSize(
-                width: min(normalWindowSize.width, bounds.width - 40),
-                height: min(normalWindowSize.height, bounds.height - DeskTheme.menuBarHeight - 40)
-            )
-            let origin = CGPoint(
-                x: (bounds.width - sz.width) / 2,
-                y: max(DeskTheme.menuBarHeight + 16, (bounds.height - sz.height) / 2)
-            )
-            targetFrame = clampFrame(CGRect(origin: origin, size: sz))
-            cornerRadius = 18
+        case .splitLeft:
+            targetFrame = CGRect(x: 0, y: 0, width: bounds.width / 2 - 1, height: bounds.height)
+            cornerRadius = 10
+        case .splitRight:
+            targetFrame = CGRect(x: bounds.width / 2 + 1, y: 0, width: bounds.width / 2 - 1, height: bounds.height)
+            cornerRadius = 10
+        case .portraitFloating:
+            let w = min(portraitFloatingSize.width, bounds.width - 28)
+            let h = min(portraitFloatingSize.height, bounds.height - 20)
+            let x = min(max(12, (bounds.width - w) / 2 + cascadeOffset), max(12, bounds.width - w - 12))
+            let y = min(max(10, (bounds.height - h) / 2 + cascadeOffset * 0.5), max(10, bounds.height - h - 10))
+            targetFrame = CGRect(x: x, y: y, width: w, height: h)
+            cornerRadius = 16
         }
 
+        updateMaxRestoreIcon()
+
         let updates = {
-            self.windowCard.frame = targetFrame
-            self.windowCard.layer.cornerRadius = cornerRadius
-            self.view.backgroundColor = self.windowState == .shrunk
-                ? UIColor(white: 0, alpha: 0.08)
-                : UIColor(white: 0, alpha: 0.24)
-            self.windowCard.layoutIfNeeded()
+            self.view.frame = targetFrame
+            self.view.layer.cornerRadius = cornerRadius
+            self.view.layoutIfNeeded()
         }
 
         if animated {
@@ -207,40 +203,69 @@ class DeskFloatingWindowViewController: UIViewController {
         }
     }
 
-    private func clampFrame(_ rect: CGRect) -> CGRect {
-        var r = rect
-        let minY = DeskTheme.menuBarHeight + 4
-        let maxX = max(8, view.bounds.width - r.width - 8)
-        let maxY = max(minY, view.bounds.height - r.height - 8)
-        r.origin.x = min(max(8, r.origin.x), maxX)
-        r.origin.y = min(max(minY, r.origin.y), maxY)
-        return r
-    }
-
     @objc private func handleTitleBarPan(_ gesture: UIPanGestureRecognizer) {
-        if windowState == .maximized {
-            // Dragging a maximized window restores it smoothly to normal size
-            if gesture.state == .began {
-                windowState = .normal
-                applyWindowFrame(animated: true)
-            }
-            return
-        }
+        guard let superview = view.superview else { return }
+        let bounds = superview.bounds
 
         switch gesture.state {
         case .began:
-            dragStartOrigin = windowCard.frame.origin
+            DeskWindowManager.shared.bringToFront(self)
+            if windowState == .maximized || windowState == .splitLeft || windowState == .splitRight {
+                // Smoothly restore to portrait floating centered under finger
+                let touch = gesture.location(in: superview)
+                windowState = .portraitFloating
+                let w = min(portraitFloatingSize.width, bounds.width - 28)
+                let h = min(portraitFloatingSize.height, bounds.height - 20)
+                let newX = min(max(8, touch.x - w / 2), max(8, bounds.width - w - 8))
+                let newY = min(max(4, touch.y - 24), max(4, bounds.height - h - 4))
+                view.frame = CGRect(x: newX, y: newY, width: w, height: h)
+                view.layer.cornerRadius = 16
+                updateMaxRestoreIcon()
+            }
+            dragStartOrigin = view.frame.origin
+            currentSnapSide = .none
+
         case .changed:
-            let t = gesture.translation(in: view)
-            let proposed = CGRect(
-                x: dragStartOrigin.x + t.x,
-                y: dragStartOrigin.y + t.y,
-                width: windowCard.frame.width,
-                height: windowCard.frame.height
-            )
-            windowCard.frame = clampFrame(proposed)
+            let t = gesture.translation(in: superview)
+            let newX = dragStartOrigin.x + t.x
+            let newY = max(0, min(dragStartOrigin.y + t.y, bounds.height - 60))
+            view.frame.origin = CGPoint(x: newX, y: newY)
+
+            if supportsSplitScreen {
+                let touchX = gesture.location(in: superview).x
+                let edgeThreshold: CGFloat = 46
+                let side: DeskWindowManager.SnapSide
+                if touchX <= edgeThreshold || view.frame.minX < -30 {
+                    side = .left
+                } else if touchX >= bounds.width - edgeThreshold || view.frame.maxX > bounds.width + 30 {
+                    side = .right
+                } else {
+                    side = .none
+                }
+                if side != currentSnapSide {
+                    currentSnapSide = side
+                    DeskWindowManager.shared.updateSnapPreview(for: side)
+                }
+            }
+
         case .ended, .cancelled:
-            savedFloatingOrigin = windowCard.frame.origin
+            DeskWindowManager.shared.updateSnapPreview(for: .none)
+            if supportsSplitScreen && currentSnapSide == .left {
+                windowState = .splitLeft
+                applyWindowState(in: bounds, cascadeOffset: 0, animated: true)
+            } else if supportsSplitScreen && currentSnapSide == .right {
+                windowState = .splitRight
+                applyWindowState(in: bounds, cascadeOffset: 0, animated: true)
+            } else {
+                // Keep window title bar safely reachable on screen
+                let clampedX = min(max(-view.frame.width + 120, view.frame.origin.x), bounds.width - 120)
+                let clampedY = min(max(0, view.frame.origin.y), bounds.height - 56)
+                UIView.animate(withDuration: 0.16) {
+                    self.view.frame.origin = CGPoint(x: clampedX, y: clampedY)
+                }
+            }
+            currentSnapSide = .none
+
         default:
             break
         }

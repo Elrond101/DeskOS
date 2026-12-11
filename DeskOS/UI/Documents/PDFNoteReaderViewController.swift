@@ -2,18 +2,19 @@
 //  PDFNoteReaderViewController.swift
 //  DeskOS
 //
-//  Smooth continuous-scroll PDFKit + PencilKit reader & annotator inside a macOS floating window:
-//  - Smooth vertical continuous scrolling (no rigid button-only paging)
-//  - Single-page continuous vs Dual-page side-by-side toggle
-//  - Automatic reading position memory per file
-//  - Red/Yellow/Green window controls (Close, Shrink & Drag, Maximize)
+//  Smooth continuous-scroll PDFKit + PencilKit reader & annotator:
+//  - Deterministic reading position memory per file (no random Swift hashValue)
+//  - Single-page continuous & Dual-page side-by-side toggle
+//  - 2-finger pinch zoom & 2-finger pan while annotating
+//  - Save annotations in-place AND Export/Download annotated PDF copy
+//  - Windows-style Minimize / Maximize / Portrait Shrink / Close + Edge Snap Split-Screen
 //
 
 import UIKit
 import PDFKit
 import PencilKit
 
-final class PDFNoteReaderViewController: DeskFloatingWindowViewController {
+final class PDFNoteReaderViewController: DeskFloatingWindowViewController, UIGestureRecognizerDelegate {
 
     private let fileURL: URL
     private let pageLabel = UILabel()
@@ -26,15 +27,21 @@ final class PDFNoteReaderViewController: DeskFloatingWindowViewController {
     private var pdfDocument: PDFDocument?
     private var isAnnotating = false
     private var isDualPage = false
+    private var didRestoreSavedPage = false
     private var currentPageIndex: Int = 0
     private var pageDrawings: [Int: PKDrawing] = [:]
 
-    override var startsMaximized: Bool { true }
-    override var normalWindowSize: CGSize { CGSize(width: 860, height: 600) }
-    override var shrunkWindowSize: CGSize { CGSize(width: 560, height: 420) }
+    private var pinchStartScale: CGFloat = 1.0
+    private var panStartOffset: CGPoint = .zero
 
+    override var startsMaximized: Bool { true }
+    override var supportsSplitScreen: Bool { true }
+
+    /// Deterministic key across app launches (never use String.hashValue!)
     private var progressKey: String {
-        "deskos.pdf.lastPage.\(fileURL.lastPathComponent).\(fileURL.path.hashValue)"
+        let rootPath = DeskFileManager.shared.rootURL.path
+        let rel = fileURL.path.replacingOccurrences(of: rootPath, with: "")
+        return "deskos.pdf.lastPage.v2.\(rel)"
     }
 
     init(fileURL: URL) {
@@ -51,7 +58,17 @@ final class PDFNoteReaderViewController: DeskFloatingWindowViewController {
         windowTitleLabel.text = fileURL.lastPathComponent
         setupToolbarControls()
         setupPDFAndCanvas()
-        loadDocumentAndRestorePosition()
+        loadDocument()
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        restoreSavedPageIfNeeded()
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        persistCurrentPage()
     }
 
     private func setupToolbarControls() {
@@ -60,38 +77,40 @@ final class PDFNoteReaderViewController: DeskFloatingWindowViewController {
 
         layoutModeButton.setImage(UIImage(systemName: "book"), for: .normal)
         layoutModeButton.setTitle(" 双页", for: .normal)
-        layoutModeButton.titleLabel?.font = .systemFont(ofSize: 13, weight: .medium)
+        layoutModeButton.titleLabel?.font = .systemFont(ofSize: 12.5, weight: .medium)
         layoutModeButton.tintColor = DeskTheme.primaryText
         layoutModeButton.addTarget(self, action: #selector(didToggleDualPage), for: .touchUpInside)
 
         annotateButton.setImage(UIImage(systemName: "pencil.tip.crop.circle"), for: .normal)
         annotateButton.setTitle(" 批注", for: .normal)
-        annotateButton.titleLabel?.font = .systemFont(ofSize: 13, weight: .medium)
+        annotateButton.titleLabel?.font = .systemFont(ofSize: 12.5, weight: .medium)
         annotateButton.tintColor = DeskTheme.primaryText
         annotateButton.addTarget(self, action: #selector(didToggleAnnotate), for: .touchUpInside)
 
-        let saveBtn = makeIconButton("square.and.arrow.down", action: #selector(didTapSave))
-        let openInBtn = makeIconButton("arrow.up.forward.app", action: #selector(didTapOpenExternal))
+        let saveBtn = UIButton(type: .system)
+        saveBtn.setTitle("保存", for: .normal)
+        saveBtn.titleLabel?.font = .systemFont(ofSize: 12.5, weight: .semibold)
+        saveBtn.tintColor = DeskTheme.accentColor
+        saveBtn.addTarget(self, action: #selector(didTapSave), for: .touchUpInside)
 
-        let rightStack = UIStackView(arrangedSubviews: [pageLabel, layoutModeButton, annotateButton, saveBtn, openInBtn])
+        let exportBtn = UIButton(type: .system)
+        exportBtn.setImage(UIImage(systemName: "square.and.arrow.up", withConfiguration: UIImage.SymbolConfiguration(pointSize: 13.5, weight: .medium)), for: .normal)
+        exportBtn.setTitle(" 导出批注版", for: .normal)
+        exportBtn.titleLabel?.font = .systemFont(ofSize: 12.5, weight: .medium)
+        exportBtn.tintColor = DeskTheme.primaryText
+        exportBtn.addTarget(self, action: #selector(didTapExportAnnotated), for: .touchUpInside)
+
+        let rightStack = UIStackView(arrangedSubviews: [pageLabel, layoutModeButton, annotateButton, saveBtn, exportBtn])
         rightStack.axis = .horizontal
-        rightStack.spacing = 12
+        rightStack.spacing = 10
         rightStack.alignment = .center
         rightStack.translatesAutoresizingMaskIntoConstraints = false
         titleBar.addSubview(rightStack)
 
         NSLayoutConstraint.activate([
-            rightStack.trailingAnchor.constraint(equalTo: titleBar.trailingAnchor, constant: -14),
+            rightStack.trailingAnchor.constraint(equalTo: titleBar.trailingAnchor, constant: -148),
             rightStack.centerYAnchor.constraint(equalTo: titleBar.centerYAnchor)
         ])
-    }
-
-    private func makeIconButton(_ symbol: String, action: Selector) -> UIButton {
-        let btn = UIButton(type: .system)
-        btn.setImage(UIImage(systemName: symbol, withConfiguration: UIImage.SymbolConfiguration(pointSize: 15, weight: .medium)), for: .normal)
-        btn.tintColor = DeskTheme.primaryText
-        btn.addTarget(self, action: action, for: .touchUpInside)
-        return btn
     }
 
     private func setupPDFAndCanvas() {
@@ -110,6 +129,17 @@ final class PDFNoteReaderViewController: DeskFloatingWindowViewController {
         canvasView.isUserInteractionEnabled = false
         canvasView.translatesAutoresizingMaskIntoConstraints = false
         contentContainer.addSubview(canvasView)
+
+        // Two-finger pinch zoom & two-finger pan while annotating
+        let pinch = UIPinchGestureRecognizer(target: self, action: #selector(handleAnnotationPinch(_:)))
+        pinch.delegate = self
+        canvasView.addGestureRecognizer(pinch)
+
+        let twoFingerPan = UIPanGestureRecognizer(target: self, action: #selector(handleAnnotationTwoFingerPan(_:)))
+        twoFingerPan.minimumNumberOfTouches = 2
+        twoFingerPan.maximumNumberOfTouches = 2
+        twoFingerPan.delegate = self
+        canvasView.addGestureRecognizer(twoFingerPan)
 
         NSLayoutConstraint.activate([
             pdfView.topAnchor.constraint(equalTo: contentContainer.topAnchor),
@@ -131,22 +161,37 @@ final class PDFNoteReaderViewController: DeskFloatingWindowViewController {
         )
     }
 
-    private func loadDocumentAndRestorePosition() {
+    private func loadDocument() {
         guard let doc = PDFDocument(url: fileURL) else { return }
         self.pdfDocument = doc
         pdfView.document = doc
+        updatePageIndicator()
+        restoreSavedPageIfNeeded()
+    }
 
+    private func restoreSavedPageIfNeeded() {
+        guard !didRestoreSavedPage, let doc = pdfDocument else { return }
         let savedPage = UserDefaults.standard.integer(forKey: progressKey)
         if savedPage > 0, savedPage < doc.pageCount, let page = doc.page(at: savedPage) {
+            didRestoreSavedPage = true
             currentPageIndex = savedPage
-            DispatchQueue.main.async {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.12) { [weak self] in
+                guard let self = self else { return }
                 self.pdfView.go(to: page)
                 self.updatePageIndicator()
             }
         } else {
+            didRestoreSavedPage = true
             currentPageIndex = 0
             updatePageIndicator()
         }
+    }
+
+    private func persistCurrentPage() {
+        if let doc = pdfDocument, let page = pdfView.currentPage {
+            currentPageIndex = doc.index(for: page)
+        }
+        UserDefaults.standard.set(currentPageIndex, forKey: progressKey)
     }
 
     @objc private func pdfPageDidChange() {
@@ -174,6 +219,53 @@ final class PDFNoteReaderViewController: DeskFloatingWindowViewController {
         pageLabel.text = total > 0 ? "\(currentPageIndex + 1) / \(total)" : "0 / 0"
     }
 
+    // MARK: - 2-Finger Zoom & Pan During Annotation
+    private func pdfInternalScrollView() -> UIScrollView? {
+        for sub in pdfView.subviews {
+            if let sv = sub as? UIScrollView { return sv }
+        }
+        return nil
+    }
+
+    @objc private func handleAnnotationPinch(_ gesture: UIPinchGestureRecognizer) {
+        guard isAnnotating else { return }
+        switch gesture.state {
+        case .began:
+            pinchStartScale = pdfView.scaleFactor
+        case .changed:
+            let minScale = max(0.3, pdfView.minScaleFactor)
+            let maxScale = max(4.0, pdfView.maxScaleFactor)
+            let target = min(max(pinchStartScale * gesture.scale, minScale), maxScale)
+            pdfView.scaleFactor = target
+        default:
+            break
+        }
+    }
+
+    @objc private func handleAnnotationTwoFingerPan(_ gesture: UIPanGestureRecognizer) {
+        guard isAnnotating, let sv = pdfInternalScrollView() else { return }
+        switch gesture.state {
+        case .began:
+            panStartOffset = sv.contentOffset
+        case .changed:
+            let t = gesture.translation(in: canvasView)
+            let maxX = max(0, sv.contentSize.width - sv.bounds.width)
+            let maxY = max(0, sv.contentSize.height - sv.bounds.height)
+            let newX = min(max(0, panStartOffset.x - t.x), maxX)
+            let newY = min(max(0, panStartOffset.y - t.y), maxY)
+            sv.contentOffset = CGPoint(x: newX, y: newY)
+        default:
+            break
+        }
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        let isPinchOrPan = (gestureRecognizer is UIPinchGestureRecognizer || gestureRecognizer is UIPanGestureRecognizer)
+        let otherIsPinchOrPan = (otherGestureRecognizer is UIPinchGestureRecognizer || otherGestureRecognizer is UIPanGestureRecognizer)
+        return isPinchOrPan && otherIsPinchOrPan
+    }
+
+    // MARK: - Toolbar Actions
     @objc private func didToggleDualPage() {
         isDualPage.toggle()
         let savedPage = pdfView.currentPage
@@ -194,7 +286,6 @@ final class PDFNoteReaderViewController: DeskFloatingWindowViewController {
         toolPicker.addObserver(canvasView)
 
         if isAnnotating {
-            // Lock onto active page during ink drawing for pixel-accurate alignment
             if let page = pdfView.currentPage {
                 pdfView.displayMode = .singlePage
                 pdfView.go(to: page)
@@ -213,45 +304,55 @@ final class PDFNoteReaderViewController: DeskFloatingWindowViewController {
     }
 
     @objc private func didTapSave() {
-        saveAnnotationsToDisk(showAlert: true)
+        flattenDrawingsIntoDocument()
+        pdfDocument?.write(to: fileURL)
+        let alert = UIAlertController(title: "已保存到原文档", message: "所有手写与荧光笔批注已永久写入当前 PDF。如需下载副本，请点击「导出批注版」。", preferredStyle: .alert)
+        alert.addAction(UIAlertAction(title: "好", style: .default))
+        present(alert, animated: true)
     }
 
-    private func saveAnnotationsToDisk(showAlert: Bool) {
+    @objc private func didTapExportAnnotated() {
+        flattenDrawingsIntoDocument()
+        guard let doc = pdfDocument else { return }
+        doc.write(to: fileURL)
+
+        let baseName = fileURL.deletingPathExtension().lastPathComponent
+        let tempExportURL = FileManager.default.temporaryDirectory.appendingPathComponent("\(baseName)_已批注.pdf")
+        try? FileManager.default.removeItem(at: tempExportURL)
+        doc.write(to: tempExportURL)
+
+        let picker = UIDocumentPickerViewController(forExporting: [tempExportURL], asCopy: true)
+        present(picker, animated: true)
+    }
+
+    private func flattenDrawingsIntoDocument() {
         saveCurrentCanvasToMemory()
         guard let doc = pdfDocument else { return }
 
         for (pageIndex, drawing) in pageDrawings where !drawing.strokes.isEmpty {
             guard let page = doc.page(at: pageIndex) else { continue }
             let pageBounds = page.bounds(for: .mediaBox)
-            let canvasBounds = canvasView.bounds
-            guard canvasBounds.width > 0 && canvasBounds.height > 0 else { continue }
+            let pageRectInCanvas = pdfView.convert(pageBounds, from: page)
+            let renderRect = (pageRectInCanvas.width > 10 && pageRectInCanvas.height > 10)
+                ? pageRectInCanvas
+                : canvasView.bounds
+            guard renderRect.width > 0 && renderRect.height > 0 else { continue }
 
-            let renderedInk = drawing.image(from: canvasBounds, scale: 2.0)
+            let renderedInk = drawing.image(from: renderRect, scale: 2.0)
             let annotation = InkOverlayAnnotation(bounds: pageBounds, image: renderedInk)
             page.addAnnotation(annotation)
         }
 
-        doc.write(to: fileURL)
         pageDrawings.removeAll()
         canvasView.drawing = PKDrawing()
-
-        if showAlert {
-            let alert = UIAlertController(title: "已保存批注", message: "所有手写与高亮批注已写入当前 PDF 文件。", preferredStyle: .alert)
-            alert.addAction(UIAlertAction(title: "好", style: .default))
-            present(alert, animated: true)
-        }
     }
 
-    @objc private func didTapOpenExternal() {
-        DocumentRouter.shared.presentOpenInExternalApp(url: fileURL, from: self, sourceView: titleBar)
-    }
-
-    override func didTapCloseWindow() {
-        UserDefaults.standard.set(currentPageIndex, forKey: progressKey)
+    override func windowWillClose() {
+        persistCurrentPage()
         if !pageDrawings.isEmpty || !canvasView.drawing.strokes.isEmpty {
-            saveAnnotationsToDisk(showAlert: false)
+            flattenDrawingsIntoDocument()
+            pdfDocument?.write(to: fileURL)
         }
-        super.didTapCloseWindow()
     }
 }
 

@@ -46,6 +46,9 @@ NS_ASSUME_NONNULL_BEGIN
 /// Returns system-wide free + inactive (available) RAM and total RAM in MB.
 + (void)getSystemMemoryAvailableMB:(double *)availableMB totalMB:(double *)totalMB;
 
+/// Registers Darwin notification listener for double-click Home button from DeskOSLauncher tweak.
++ (void)registerDoubleHomeSwitcherObserver:(void (^)(void))handler;
+
 @end
 
 NS_ASSUME_NONNULL_END

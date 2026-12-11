@@ -2,8 +2,8 @@
 //  AppCustomizationViewController.swift
 //  DeskOS
 //
-//  Dedicated manager to toggle which installed iPad apps appear on the Desktop
-//  and which apps are pinned to the bottom Dock.
+//  Directly browse ALL installed iPad apps (grouped into User Apps & System Apps)
+//  and toggle which apps appear on the Desktop or in the bottom Dock.
 //
 
 import UIKit
@@ -18,10 +18,12 @@ final class AppCustomizationViewController: UIViewController, UITableViewDataSou
     private var mode: Mode
     private let segmented = UISegmentedControl(items: ["桌面显示的应用", "底部任务栏 (Dock)"])
     private let searchBar = UISearchBar()
+    private let statusLabel = UILabel()
     private let tableView = UITableView(frame: .zero, style: .insetGrouped)
 
     private var allApps: [DeskInstalledApp] = []
-    private var filteredApps: [DeskInstalledApp] = []
+    private var userApps: [DeskInstalledApp] = []
+    private var systemApps: [DeskInstalledApp] = []
     private var desktopBundleIDs = Set<String>()
     private var dockBundleIDs: [String] = []
 
@@ -36,7 +38,7 @@ final class AppCustomizationViewController: UIViewController, UITableViewDataSou
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        title = "自定义桌面与任务栏应用"
+        title = "浏览并自定义桌面 / 任务栏应用"
         overrideUserInterfaceStyle = .dark
         view.backgroundColor = DeskTheme.windowBodyBackground
         navigationItem.rightBarButtonItem = UIBarButtonItem(title: "完成", style: .done, target: self, action: #selector(didTapDone))
@@ -51,16 +53,24 @@ final class AppCustomizationViewController: UIViewController, UITableViewDataSou
         segmented.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(segmented)
 
-        searchBar.placeholder = "搜索已安装的应用…"
+        searchBar.placeholder = "按名称筛选（留空直接浏览全部应用）"
         searchBar.searchBarStyle = .minimal
         searchBar.barStyle = .black
         searchBar.delegate = self
         searchBar.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(searchBar)
 
+        statusLabel.font = .systemFont(ofSize: 12.5, weight: .medium)
+        statusLabel.textColor = DeskTheme.secondaryText
+        statusLabel.textAlignment = .center
+        statusLabel.text = "正在读取已安装应用…"
+        statusLabel.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(statusLabel)
+
         tableView.backgroundColor = .clear
         tableView.dataSource = self
         tableView.delegate = self
+        tableView.rowHeight = 56
         tableView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(tableView)
 
@@ -69,11 +79,15 @@ final class AppCustomizationViewController: UIViewController, UITableViewDataSou
             segmented.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20),
             segmented.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -20),
 
-            searchBar.topAnchor.constraint(equalTo: segmented.bottomAnchor, constant: 8),
+            searchBar.topAnchor.constraint(equalTo: segmented.bottomAnchor, constant: 6),
             searchBar.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 12),
             searchBar.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -12),
 
-            tableView.topAnchor.constraint(equalTo: searchBar.bottomAnchor, constant: 4),
+            statusLabel.topAnchor.constraint(equalTo: searchBar.bottomAnchor, constant: 2),
+            statusLabel.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 16),
+            statusLabel.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -16),
+
+            tableView.topAnchor.constraint(equalTo: statusLabel.bottomAnchor, constant: 6),
             tableView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             tableView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             tableView.bottomAnchor.constraint(equalTo: view.bottomAnchor)
@@ -88,10 +102,30 @@ final class AppCustomizationViewController: UIViewController, UITableViewDataSou
             let apps = PrivateAppBridge.installedApplications()
             DispatchQueue.main.async {
                 self.allApps = apps
-                self.filteredApps = apps
-                self.tableView.reloadData()
+                self.applyFilter(query: self.searchBar.text ?? "")
             }
         }
+    }
+
+    private func applyFilter(query: String) {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        let matched: [DeskInstalledApp]
+        if q.isEmpty {
+            matched = allApps
+        } else {
+            matched = allApps.filter {
+                $0.displayName.lowercased().contains(q) || $0.bundleIdentifier.lowercased().contains(q)
+            }
+        }
+        userApps = matched.filter { !$0.isSystemApp }
+        systemApps = matched.filter { $0.isSystemApp }
+
+        if allApps.isEmpty {
+            statusLabel.text = "未读取到应用列表（请确认通过 TrollStore 安装以获得无沙盒权限）"
+        } else {
+            statusLabel.text = "共 \(matched.count) 个应用 · 第三方 \(userApps.count) 个 · 系统 \(systemApps.count) 个"
+        }
+        tableView.reloadData()
     }
 
     @objc private func didTapDone() {
@@ -104,80 +138,85 @@ final class AppCustomizationViewController: UIViewController, UITableViewDataSou
     }
 
     func searchBar(_ searchBar: UISearchBar, textDidChange searchText: String) {
-        let q = searchText.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if q.isEmpty {
-            filteredApps = allApps
-        } else {
-            filteredApps = allApps.filter {
-                $0.displayName.lowercased().contains(q) || $0.bundleIdentifier.lowercased().contains(q)
-            }
-        }
-        tableView.reloadData()
+        applyFilter(query: searchText)
+    }
+
+    func searchBarSearchButtonClicked(_ searchBar: UISearchBar) {
+        searchBar.resignFirstResponder()
+    }
+
+    // MARK: - TableView
+    func numberOfSections(in tableView: UITableView) -> Int {
+        2
+    }
+
+    func tableView(_ tableView: UITableView, titleForHeaderInSection section: Int) -> String? {
+        section == 0 ? "第三方已安装应用 (\(userApps.count))" : "iPad 系统自带应用 (\(systemApps.count))"
     }
 
     func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
-        filteredApps.count
+        section == 0 ? userApps.count : systemApps.count
+    }
+
+    private func appAt(_ indexPath: IndexPath) -> DeskInstalledApp {
+        indexPath.section == 0 ? userApps[indexPath.row] : systemApps[indexPath.row]
     }
 
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
         let cell = UITableViewCell(style: .subtitle, reuseIdentifier: nil)
         cell.backgroundColor = UIColor(red: 0.16, green: 0.18, blue: 0.23, alpha: 1.0)
-        cell.selectionStyle = .none
+        cell.selectionStyle = .default
 
-        let app = filteredApps[indexPath.row]
+        let app = appAt(indexPath)
         cell.textLabel?.text = app.displayName
         cell.textLabel?.textColor = DeskTheme.primaryText
+        cell.textLabel?.font = .systemFont(ofSize: 15, weight: .medium)
         cell.detailTextLabel?.text = app.bundleIdentifier
         cell.detailTextLabel?.textColor = DeskTheme.secondaryText
 
         if let rawIcon = PrivateAppBridge.icon(forBundleID: app.bundleIdentifier) {
-            let renderer = UIGraphicsImageRenderer(size: CGSize(width: 34, height: 34))
+            let renderer = UIGraphicsImageRenderer(size: CGSize(width: 38, height: 38))
             cell.imageView?.image = renderer.image { _ in
-                UIBezierPath(roundedRect: CGRect(x: 0, y: 0, width: 34, height: 34), cornerRadius: 8).addClip()
-                rawIcon.draw(in: CGRect(x: 0, y: 0, width: 34, height: 34))
+                UIBezierPath(roundedRect: CGRect(x: 0, y: 0, width: 38, height: 38), cornerRadius: 9).addClip()
+                rawIcon.draw(in: CGRect(x: 0, y: 0, width: 38, height: 38))
             }
         }
 
-        let sw = UISwitch()
-        sw.tag = indexPath.row
-        if mode == .desktop {
-            sw.isOn = desktopBundleIDs.contains(app.bundleIdentifier)
-        } else {
-            sw.isOn = dockBundleIDs.contains(app.bundleIdentifier)
-        }
-        sw.addTarget(self, action: #selector(appSwitchChanged(_:)), for: .valueChanged)
-        cell.accessoryView = sw
+        let isEnabled = (mode == .desktop)
+            ? desktopBundleIDs.contains(app.bundleIdentifier)
+            : dockBundleIDs.contains(app.bundleIdentifier)
+
+        cell.accessoryType = isEnabled ? .checkmark : .none
+        cell.tintColor = DeskTheme.accentColor
         return cell
     }
 
-    @objc private func appSwitchChanged(_ sender: UISwitch) {
-        let idx = sender.tag
-        guard idx >= 0 && idx < filteredApps.count else { return }
-        let app = filteredApps[idx]
+    func tableView(_ tableView: UITableView, didSelectRowAt indexPath: IndexPath) {
+        tableView.deselectRow(at: indexPath, animated: true)
+        let app = appAt(indexPath)
 
         if mode == .desktop {
-            if sender.isOn {
+            if desktopBundleIDs.contains(app.bundleIdentifier) {
+                DeskFileManager.shared.removeAppShortcut(bundleID: app.bundleIdentifier, in: DeskFileManager.shared.desktopURL)
+                desktopBundleIDs.remove(app.bundleIdentifier)
+            } else {
                 _ = DeskFileManager.shared.createAppShortcut(
                     bundleID: app.bundleIdentifier,
                     displayName: app.displayName,
                     in: DeskFileManager.shared.desktopURL
                 )
                 desktopBundleIDs.insert(app.bundleIdentifier)
-            } else {
-                DeskFileManager.shared.removeAppShortcut(bundleID: app.bundleIdentifier, in: DeskFileManager.shared.desktopURL)
-                desktopBundleIDs.remove(app.bundleIdentifier)
             }
         } else {
             var list = DeskSettings.shared.pinnedDockBundleIDs
-            if sender.isOn {
-                if !list.contains(app.bundleIdentifier) {
-                    list.append(app.bundleIdentifier)
-                }
-            } else {
+            if list.contains(app.bundleIdentifier) {
                 list.removeAll { $0 == app.bundleIdentifier }
+            } else {
+                list.append(app.bundleIdentifier)
             }
             dockBundleIDs = list
             DeskSettings.shared.pinnedDockBundleIDs = list
         }
+        tableView.reloadRows(at: [indexPath], with: .none)
     }
 }

@@ -53,7 +53,7 @@ final class QuickNoteEditorViewController: DeskFloatingWindowViewController, UIT
         contentContainer.addSubview(textView)
 
         NSLayoutConstraint.activate([
-            shareBtn.trailingAnchor.constraint(equalTo: titleBar.trailingAnchor, constant: -16),
+            shareBtn.trailingAnchor.constraint(equalTo: titleBar.trailingAnchor, constant: -148),
             shareBtn.centerYAnchor.constraint(equalTo: titleBar.centerYAnchor),
 
             wordCountLabel.trailingAnchor.constraint(equalTo: shareBtn.leadingAnchor, constant: -12),
@@ -89,8 +89,7 @@ final class QuickNoteEditorViewController: DeskFloatingWindowViewController, UIT
         DocumentRouter.shared.presentOpenInExternalApp(url: fileURL, from: self, sourceView: titleBar)
     }
 
-    override func didTapCloseWindow() {
+    override func windowWillClose() {
         saveContent()
-        super.didTapCloseWindow()
     }
 }

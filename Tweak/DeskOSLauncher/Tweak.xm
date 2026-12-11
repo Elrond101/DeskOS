@@ -93,6 +93,26 @@ static void launchDeskOSIfNeeded(void) {
 
 %end
 
+%hook SBHomeHardwareButtonActions
+
+- (void)performDoublePressDownActions {
+    if (gEnabled && !gTemporarilyYielded) {
+        SpringBoard *sb = (SpringBoard *)[UIApplication sharedApplication];
+        SBApplication *frontApp = [sb respondsToSelector:@selector(_accessibilityFrontMostApplication)]
+            ? [sb _accessibilityFrontMostApplication]
+            : nil;
+        NSString *frontID = [frontApp respondsToSelector:@selector(bundleIdentifier)] ? [frontApp bundleIdentifier] : nil;
+
+        if ([frontID isEqualToString:kDeskOSBundleID]) {
+            notify_post("com.deskos.launcher.toggleMinimizedSwitcher");
+            return;
+        }
+    }
+    %orig;
+}
+
+%end
+
 %ctor {
     reloadPreferences();
 

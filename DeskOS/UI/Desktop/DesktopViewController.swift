@@ -27,6 +27,7 @@ final class DesktopViewController: UIViewController,
     private let dragBlurOverlay = UIVisualEffectView(effect: UIBlurEffect(style: .dark))
     private let menuBar = DesktopMenuBarView()
     private let widgetsLayer = DesktopWidgetsColumnView()
+    private let windowsHostLayer = PassThroughWindowsLayer()
     private let dockView = DesktopDockView()
     private let desktopCollectionView: UICollectionView
 
@@ -68,6 +69,20 @@ final class DesktopViewController: UIViewController,
             name: .deskSettingsDidChange,
             object: nil
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(minimizedWindowsChanged),
+            name: .deskMinimizedWindowsDidChange,
+            object: nil
+        )
+
+        PrivateAppBridge.registerDoubleHomeSwitcherObserver { [weak self] in
+            self?.menuBarDidRequestMinimizedSwitcher()
+        }
+    }
+
+    @objc private func minimizedWindowsChanged() {
+        menuBar.updateStatus()
     }
 
     override func viewDidLayoutSubviews() {
@@ -128,6 +143,11 @@ final class DesktopViewController: UIViewController,
         widgetsLayer.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(widgetsLayer)
 
+        // Multi-window container layer (empty areas pass touches through to desktop & widgets)
+        windowsHostLayer.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(windowsHostLayer)
+        DeskWindowManager.shared.attach(hostViewController: self, windowsLayer: windowsHostLayer)
+
         dockView.delegate = self
         dockView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(dockView)
@@ -147,6 +167,11 @@ final class DesktopViewController: UIViewController,
             widgetsLayer.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             widgetsLayer.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             widgetsLayer.bottomAnchor.constraint(equalTo: dockView.topAnchor, constant: -10),
+
+            windowsHostLayer.topAnchor.constraint(equalTo: menuBar.bottomAnchor),
+            windowsHostLayer.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            windowsHostLayer.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            windowsHostLayer.bottomAnchor.constraint(equalTo: view.bottomAnchor),
 
             dockView.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             dockView.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -DeskTheme.dockBottomMargin),
@@ -313,11 +338,18 @@ final class DesktopViewController: UIViewController,
 
     func collectionView(_ collectionView: UICollectionView, dropSessionDidUpdate session: UIDropSession, withDestinationIndexPath destinationIndexPath: IndexPath?) -> UICollectionViewDropProposal {
         clearDropHoverStates()
+        let dragged = session.items.first?.localObject as? DeskFileItem
+
+        // Dragging a file out of a Finder folder onto empty Desktop space moves it directly onto the Desktop
         guard let dest = destinationIndexPath, dest.item < desktopItems.count else {
+            if let dragged = dragged, dragged.url.deletingLastPathComponent() != DeskFileManager.shared.desktopURL {
+                return UICollectionViewDropProposal(operation: .move, intent: .unspecified)
+            }
             return UICollectionViewDropProposal(operation: .cancel)
         }
+
         let target = desktopItems[dest.item]
-        if let dragged = session.items.first?.localObject as? DeskFileItem, dragged.url == target.url {
+        if let dragged = dragged, dragged.url == target.url {
             return UICollectionViewDropProposal(operation: .cancel)
         }
         if let cell = collectionView.cellForItem(at: dest) as? DesktopIconCell {
@@ -332,20 +364,28 @@ final class DesktopViewController: UIViewController,
 
     func collectionView(_ collectionView: UICollectionView, performDropWith coordinator: UICollectionViewDropCoordinator) {
         clearDropHoverStates()
-        guard let dest = coordinator.destinationIndexPath, dest.item < desktopItems.count else { return }
-        let target = desktopItems[dest.item]
-
-        for dropItem in coordinator.items {
-            guard let dragged = dropItem.dragItem.localObject as? DeskFileItem, dragged.url != target.url else { continue }
-            if target.isDirectory {
-                _ = DeskFileManager.shared.moveItem(at: dragged.url, toDirectory: target.url)
-            } else {
-                _ = DeskFileManager.shared.mergeItemsIntoNewFolder(
-                    firstURL: target.url,
-                    secondURL: dragged.url,
-                    folderName: "新建文件夹",
-                    in: DeskFileManager.shared.desktopURL
-                )
+        if let dest = coordinator.destinationIndexPath, dest.item < desktopItems.count {
+            let target = desktopItems[dest.item]
+            for dropItem in coordinator.items {
+                guard let dragged = dropItem.dragItem.localObject as? DeskFileItem, dragged.url != target.url else { continue }
+                if target.isDirectory {
+                    _ = DeskFileManager.shared.moveItem(at: dragged.url, toDirectory: target.url)
+                } else {
+                    _ = DeskFileManager.shared.mergeItemsIntoNewFolder(
+                        firstURL: target.url,
+                        secondURL: dragged.url,
+                        folderName: "新建文件夹",
+                        in: DeskFileManager.shared.desktopURL
+                    )
+                }
+            }
+        } else {
+            // Dropped onto empty desktop area from a Finder folder -> move to Desktop
+            for dropItem in coordinator.items {
+                guard let dragged = dropItem.dragItem.localObject as? DeskFileItem else { continue }
+                if dragged.url.deletingLastPathComponent() != DeskFileManager.shared.desktopURL {
+                    _ = DeskFileManager.shared.moveItem(at: dragged.url, toDirectory: DeskFileManager.shared.desktopURL)
+                }
             }
         }
     }
@@ -384,9 +424,7 @@ final class DesktopViewController: UIViewController,
             let name = alert.textFields?.first?.text ?? "未命名笔记"
             if let url = DeskFileManager.shared.createNote(named: name, in: DeskFileManager.shared.desktopURL) {
                 let editor = QuickNoteEditorViewController(fileURL: url)
-                editor.modalPresentationStyle = .overFullScreen
-                editor.modalTransitionStyle = .crossDissolve
-                self?.present(editor, animated: true)
+                DeskWindowManager.shared.openWindow(editor)
             }
         })
         present(alert, animated: true)
@@ -396,13 +434,11 @@ final class DesktopViewController: UIViewController,
         let alert = UIAlertController(title: "新建手写 PDF 笔记本", message: "将创建 5 页带横线的 A4 笔记本，支持 Apple Pencil / 手指批注", preferredStyle: .alert)
         alert.addTextField { $0.placeholder = "笔记本名称" }
         alert.addAction(UIAlertAction(title: "取消", style: .cancel))
-        alert.addAction(UIAlertAction(title: "创建并打开", style: .default) { [weak self] _ in
+        alert.addAction(UIAlertAction(title: "创建并打开", style: .default) { _ in
             let name = alert.textFields?.first?.text ?? "手写笔记本"
             if let url = DeskFileManager.shared.createBlankPDFNotebook(named: name, pageCount: 5, ruled: true, in: DeskFileManager.shared.desktopURL) {
                 let reader = PDFNoteReaderViewController(fileURL: url)
-                reader.modalPresentationStyle = .overFullScreen
-                reader.modalTransitionStyle = .crossDissolve
-                self?.present(reader, animated: true)
+                DeskWindowManager.shared.openWindow(reader)
             }
         })
         present(alert, animated: true)
@@ -455,12 +491,21 @@ final class DesktopViewController: UIViewController,
         menuBarDidRequestSettings()
     }
 
+    func menuBarDidRequestMinimizedSwitcher() {
+        if presentedViewController is MinimizedSwitcherViewController {
+            dismiss(animated: true)
+            return
+        }
+        let switcher = MinimizedSwitcherViewController()
+        switcher.modalPresentationStyle = .overFullScreen
+        switcher.modalTransitionStyle = .crossDissolve
+        present(switcher, animated: true)
+    }
+
     // MARK: - DesktopDockDelegate
     func dockDidTapFinder() {
         let finder = FinderWindowViewController(directoryURL: DeskFileManager.shared.desktopURL)
-        finder.modalPresentationStyle = .overFullScreen
-        finder.modalTransitionStyle = .crossDissolve
-        present(finder, animated: true)
+        DeskWindowManager.shared.openWindow(finder)
     }
 
     func dockDidTapLaunchpad() {
@@ -480,9 +525,7 @@ final class DesktopViewController: UIViewController,
 
     func dockDidTapTrash() {
         let finder = FinderWindowViewController(directoryURL: DeskFileManager.shared.trashURL)
-        finder.modalPresentationStyle = .overFullScreen
-        finder.modalTransitionStyle = .crossDissolve
-        present(finder, animated: true)
+        DeskWindowManager.shared.openWindow(finder)
     }
 
     func dockDidRequestEmptyTrash() {
@@ -504,5 +547,17 @@ final class DesktopViewController: UIViewController,
         nav.modalPresentationStyle = .formSheet
         nav.preferredContentSize = CGSize(width: 640, height: 560)
         present(nav, animated: true)
+    }
+}
+
+private final class PassThroughWindowsLayer: UIView {
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        for subview in subviews.reversed() where !subview.isHidden && subview.alpha > 0.01 {
+            let converted = subview.convert(point, from: self)
+            if let hit = subview.hitTest(converted, with: event) {
+                return hit
+            }
+        }
+        return nil
     }
 }
