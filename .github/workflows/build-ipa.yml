@@ -72,19 +72,21 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install Theos & Dependencies
+      - name: Install Theos & Patched iOS SDK
         run: |
           brew install ldid xz dpkg
           git clone --recursive --depth 1 https://github.com/theos/theos.git "$HOME/theos"
-          curl -sSL https://github.com/theos/sdks/archive/master.tar.gz | tar -xz -C /tmp
-          cp -r /tmp/sdks-master/iPhoneOS15.5.sdk "$HOME/theos/sdks/" || cp -r /tmp/sdks-master/iPhoneOS16.5.sdk "$HOME/theos/sdks/"
+          mkdir -p "$HOME/theos/sdks"
+          curl -fSL "https://github.com/theos/sdks/releases/latest/download/iPhoneOS16.5.sdk.tar.xz" -o /tmp/iPhoneOS16.5.sdk.tar.xz
+          tar -xf /tmp/iPhoneOS16.5.sdk.tar.xz -C "$HOME/theos/sdks/"
+          ls -la "$HOME/theos/sdks/"
 
       - name: Compile Rootless SpringBoard Tweak
         env:
           THEOS: ${{ runner.home }}/theos
         run: |
           cd Tweak/DeskOSLauncher
-          make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless
+          make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless messages=yes
           ls -lh packages/
 
       - name: Upload DeskOSLauncher Rootless DEB
