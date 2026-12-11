@@ -37,7 +37,7 @@ jobs:
             AD_HOC_CODE_SIGNING_ALLOWED=YES \
             build
 
-      - name: Sign with TrollStore entitlements & Package IPA
+      - name: Sign with TrollStore DER entitlements & Package IPA
         run: |
           APP_PATH="build/Build/Products/Release-iphoneos/DeskOS.app"
           if [ ! -d "$APP_PATH" ]; then
@@ -45,12 +45,17 @@ jobs:
             exit 1
           fi
 
-          # Completely strip Xcode Mach-O signature first, then apply clean TrollStore entitlements via ldid
+          # iOS 15+ kernel/AMFI strictly requires DER-encoded entitlements (slot 7)!
+          # Homebrew's classic ldid omits DER entitlements, causing iOS 15.8 to silently ignore no-sandbox.
+          # Apple's native codesign with --generate-entitlement-der writes BOTH XML (slot 5) and DER (slot 7).
           rm -rf "$APP_PATH/_CodeSignature"
-          codesign --remove-signature "$APP_PATH/DeskOS" || true
-          ldid -SDeskOS/Resources/DeskOS.entitlements "$APP_PATH/DeskOS"
-          echo "=== Embedded Entitlements Verification ==="
-          ldid -e "$APP_PATH/DeskOS"
+          codesign --force --sign "-" \
+            --entitlements DeskOS/Resources/DeskOS.entitlements \
+            --generate-entitlement-der \
+            "$APP_PATH"
+          echo "=== Verify Signature & DER Entitlements ==="
+          codesign -dvvv "$APP_PATH" 2>&1 | grep -E "Slot|Entitlement|Identifier|Flags" || true
+          codesign -d --entitlements - "$APP_PATH" 2>&1 || true
 
           mkdir -p dist/Payload
           cp -r "$APP_PATH" dist/Payload/
