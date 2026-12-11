@@ -45,9 +45,12 @@ jobs:
             exit 1
           fi
 
-          # Strip any partial signature and apply full TrollStore unsandboxed entitlements
+          # Completely strip Xcode Mach-O signature first, then apply clean TrollStore entitlements via ldid
           rm -rf "$APP_PATH/_CodeSignature"
+          codesign --remove-signature "$APP_PATH/DeskOS" || true
           ldid -SDeskOS/Resources/DeskOS.entitlements "$APP_PATH/DeskOS"
+          echo "=== Embedded Entitlements Verification ==="
+          ldid -e "$APP_PATH/DeskOS"
 
           mkdir -p dist/Payload
           cp -r "$APP_PATH" dist/Payload/
