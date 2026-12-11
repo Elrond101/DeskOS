@@ -23,6 +23,7 @@
 
 @interface SpringBoard : UIApplication
 - (id)_accessibilityFrontMostApplication;
+- (BOOL)launchApplicationWithIdentifier:(NSString *)identifier suspended:(BOOL)suspended;
 @end
 
 @interface SBApplication : NSObject
@@ -60,11 +61,18 @@ static void launchDeskOSIfNeeded(void) {
         return;
     }
     dispatch_async(dispatch_get_main_queue(), ^{
-        Class wsClass = NSClassFromString(@"LSApplicationWorkspace");
-        if (wsClass) {
-            LSApplicationWorkspace *ws = [wsClass defaultWorkspace];
-            if ([ws respondsToSelector:@selector(openApplicationWithBundleID:)]) {
-                [ws openApplicationWithBundleID:kDeskOSBundleID];
+        SpringBoard *sb = (SpringBoard *)[UIApplication sharedApplication];
+        BOOL launched = NO;
+        if ([sb respondsToSelector:@selector(launchApplicationWithIdentifier:suspended:)]) {
+            launched = [sb launchApplicationWithIdentifier:kDeskOSBundleID suspended:NO];
+        }
+        if (!launched) {
+            Class wsClass = NSClassFromString(@"LSApplicationWorkspace");
+            if (wsClass) {
+                LSApplicationWorkspace *ws = [wsClass defaultWorkspace];
+                if ([ws respondsToSelector:@selector(openApplicationWithBundleID:)]) {
+                    [ws openApplicationWithBundleID:kDeskOSBundleID];
+                }
             }
         }
     });

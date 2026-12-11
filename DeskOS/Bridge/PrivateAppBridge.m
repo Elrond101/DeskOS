@@ -14,12 +14,14 @@
 
 // Private MobileCoreServices / CoreServices forward declarations
 @interface LSApplicationProxy : NSObject
++ (nullable instancetype)applicationProxyForIdentifier:(NSString *)identifier;
 @property (nonatomic, readonly) NSString *applicationIdentifier;
 @property (nonatomic, readonly) NSString *bundleIdentifier;
 @property (nonatomic, readonly) NSString *localizedName;
 @property (nonatomic, readonly) NSString *itemName;
 @property (nonatomic, readonly) NSString *applicationType;
 @property (nonatomic, readonly) NSArray<NSString *> *appTags;
+@property (nonatomic, readonly) NSURL *bundleURL;
 - (nullable NSString *)localizedNameForContext:(nullable id)context;
 @end
 
@@ -41,8 +43,54 @@ static NSString *const kDeskOSTweakPrefsFallbackPath = @"/var/mobile/Library/Pre
 
 @implementation PrivateAppBridge
 
+/// Recursively extracts all app bundle identifiers from SpringBoard's IconState.plist (Dock, pages, and folders).
++ (void)collectBundleIDsFromIconNode:(id)node into:(NSMutableOrderedSet<NSString *> *)bundleIDs {
+    if ([node isKindOfClass:[NSString class]]) {
+        NSString *str = (NSString *)node;
+        if (str.length > 0 && [str containsString:@"."]) {
+            [bundleIDs addObject:str];
+        }
+    } else if ([node isKindOfClass:[NSArray class]]) {
+        for (id child in (NSArray *)node) {
+            [self collectBundleIDsFromIconNode:child into:bundleIDs];
+        }
+    } else if ([node isKindOfClass:[NSDictionary class]]) {
+        NSDictionary *dict = (NSDictionary *)node;
+        if (dict[@"buttonBar"]) {
+            [self collectBundleIDsFromIconNode:dict[@"buttonBar"] into:bundleIDs];
+        }
+        if (dict[@"iconLists"]) {
+            [self collectBundleIDsFromIconNode:dict[@"iconLists"] into:bundleIDs];
+        }
+    }
+}
+
+/// Reads the localized display name of an .app bundle from disk (zh_CN / zh-Hans InfoPlist.strings -> Info.plist).
++ (nullable NSString *)localizedNameForAppBundleAtPath:(NSString *)appPath infoPlist:(NSDictionary *)info {
+    for (NSString *lproj in @[@"zh_CN.lproj", @"zh-Hans.lproj", @"zh_Hans.lproj", @"Base.lproj"]) {
+        NSString *stringsPath = [[appPath stringByAppendingPathComponent:lproj] stringByAppendingPathComponent:@"InfoPlist.strings"];
+        NSDictionary *loc = [NSDictionary dictionaryWithContentsOfFile:stringsPath];
+        if ([loc isKindOfClass:[NSDictionary class]]) {
+            if ([loc[@"CFBundleDisplayName"] isKindOfClass:[NSString class]] && [loc[@"CFBundleDisplayName"] length] > 0) {
+                return loc[@"CFBundleDisplayName"];
+            }
+            if ([loc[@"CFBundleName"] isKindOfClass:[NSString class]] && [loc[@"CFBundleName"] length] > 0) {
+                return loc[@"CFBundleName"];
+            }
+        }
+    }
+    NSString *displayName = info[@"CFBundleDisplayName"];
+    if ([displayName isKindOfClass:[NSString class]] && displayName.length > 0) return displayName;
+    NSString *bundleName = info[@"CFBundleName"];
+    if ([bundleName isKindOfClass:[NSString class]] && bundleName.length > 0) return bundleName;
+    return [[appPath lastPathComponent] stringByDeletingPathExtension];
+}
+
 + (NSArray<DeskInstalledApp *> *)installedApplications {
     NSMutableArray<DeskInstalledApp *> *result = [NSMutableArray array];
+    NSMutableSet<NSString *> *seenBundleIDs = [NSMutableSet set];
+    NSString *selfBundleID = [[NSBundle mainBundle] bundleIdentifier] ?: @"com.deskos.ipad";
+
     NSSet<NSString *> *hiddenPrefixes = [NSSet setWithArray:@[
         @"com.apple.webapp",
         @"com.apple.diagnostic",
@@ -64,9 +112,122 @@ static NSString *const kDeskOSTweakPrefsFallbackPath = @"/var/mobile/Library/Pre
         @"com.apple.ios.StoreKitUIService"
     ]];
 
-    NSString *selfBundleID = [[NSBundle mainBundle] bundleIdentifier] ?: @"com.deskos.ipad";
-    NSMutableSet<NSString *> *seenBundleIDs = [NSMutableSet set];
+    // Build an on-disk index of bundleID -> { path, info, isSystem } from real app directories
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSMutableDictionary<NSString *, NSDictionary *> *diskIndex = [NSMutableDictionary dictionary];
 
+    // 1) User & removable Apple apps in /var/containers/Bundle/Application/<UUID>/*.app
+    NSString *userAppsRoot = @"/var/containers/Bundle/Application";
+    for (NSString *uuid in [fm contentsOfDirectoryAtPath:userAppsRoot error:nil]) {
+        NSString *uuidDir = [userAppsRoot stringByAppendingPathComponent:uuid];
+        for (NSString *entry in [fm contentsOfDirectoryAtPath:uuidDir error:nil]) {
+            if (![entry hasSuffix:@".app"]) continue;
+            NSString *appPath = [uuidDir stringByAppendingPathComponent:entry];
+            NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:[appPath stringByAppendingPathComponent:@"Info.plist"]];
+            NSString *bid = info[@"CFBundleIdentifier"];
+            if (bid.length > 0) {
+                BOOL isSys = [bid hasPrefix:@"com.apple."];
+                diskIndex[bid] = @{ @"path": appPath, @"info": info, @"isSystem": @(isSys) };
+            }
+        }
+    }
+
+    // 2) System & Jailbreak apps in /Applications, /System/Applications, /var/jb/Applications
+    for (NSString *sysRoot in @[@"/Applications", @"/System/Applications", @"/var/jb/Applications"]) {
+        for (NSString *entry in [fm contentsOfDirectoryAtPath:sysRoot error:nil]) {
+            if (![entry hasSuffix:@".app"]) continue;
+            NSString *appPath = [sysRoot stringByAppendingPathComponent:entry];
+            NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:[appPath stringByAppendingPathComponent:@"Info.plist"]];
+            NSString *bid = info[@"CFBundleIdentifier"];
+            if (bid.length > 0 && !diskIndex[bid]) {
+                BOOL isSys = [bid hasPrefix:@"com.apple."] || ![sysRoot isEqualToString:@"/var/jb/Applications"];
+                diskIndex[bid] = @{ @"path": appPath, @"info": info, @"isSystem": @(isSys) };
+            }
+        }
+    }
+
+    Class proxyClass = NSClassFromString(@"LSApplicationProxy");
+
+    // Helper block to resolve displayName & isSystemApp for any real bundleID
+    DeskInstalledApp *(^resolveApp)(NSString *, LSApplicationProxy *) = ^DeskInstalledApp *(NSString *bundleID, LSApplicationProxy *existingProxy) {
+        if (bundleID.length == 0 || [bundleID isEqualToString:selfBundleID] || [seenBundleIDs containsObject:bundleID]) {
+            return nil;
+        }
+        for (NSString *prefix in hiddenPrefixes) {
+            if ([bundleID hasPrefix:prefix]) return nil;
+        }
+
+        LSApplicationProxy *proxy = existingProxy;
+        if (!proxy && proxyClass && [proxyClass respondsToSelector:@selector(applicationProxyForIdentifier:)]) {
+            proxy = [proxyClass applicationProxyForIdentifier:bundleID];
+        }
+
+        NSString *name = nil;
+        BOOL isSystem = [bundleID hasPrefix:@"com.apple."];
+
+        if (proxy) {
+            NSString *appType = [proxy respondsToSelector:@selector(applicationType)] ? proxy.applicationType : nil;
+            if ([appType isEqualToString:@"System"]) isSystem = YES;
+            if ([proxy respondsToSelector:@selector(localizedNameForContext:)]) {
+                name = [proxy localizedNameForContext:nil];
+            }
+            if (name.length == 0 && [proxy respondsToSelector:@selector(localizedName)]) {
+                name = proxy.localizedName;
+            }
+            if (name.length == 0 && [proxy respondsToSelector:@selector(itemName)]) {
+                name = proxy.itemName;
+            }
+            if (name.length == 0 && [proxy respondsToSelector:@selector(bundleURL)]) {
+                NSString *bPath = proxy.bundleURL.path;
+                if (bPath.length > 0) {
+                    NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:[bPath stringByAppendingPathComponent:@"Info.plist"]];
+                    if (info) {
+                        name = [self localizedNameForAppBundleAtPath:bPath infoPlist:info];
+                    }
+                }
+            }
+        }
+
+        NSDictionary *diskEntry = diskIndex[bundleID];
+        if (diskEntry) {
+            if ([diskEntry[@"isSystem"] boolValue]) isSystem = YES;
+            if (name.length == 0) {
+                name = [self localizedNameForAppBundleAtPath:diskEntry[@"path"] infoPlist:diskEntry[@"info"]];
+            }
+        }
+
+        if (name.length == 0) {
+            name = [bundleID componentsSeparatedByString:@"."].lastObject ?: bundleID;
+        }
+
+        [seenBundleIDs addObject:bundleID];
+        DeskInstalledApp *item = [[DeskInstalledApp alloc] init];
+        item.bundleIdentifier = bundleID;
+        item.displayName = name;
+        item.isSystemApp = isSystem;
+        return item;
+    };
+
+    // Source A (Primary & Exact): SpringBoard's real Home Screen IconState.plist!
+    // Contains the EXACT apps currently visible on the user's iPad Home Screen (both built-in & third-party, zero deleted apps).
+    NSMutableOrderedSet<NSString *> *homeScreenBundleIDs = [NSMutableOrderedSet orderedSet];
+    for (NSString *iconStatePath in @[
+        @"/var/mobile/Library/SpringBoard/IconState.plist",
+        @"/var/mobile/Library/SpringBoard/DesiredIconState.plist"
+    ]) {
+        NSDictionary *iconState = [NSDictionary dictionaryWithContentsOfFile:iconStatePath];
+        if ([iconState isKindOfClass:[NSDictionary class]]) {
+            [self collectBundleIDsFromIconNode:iconState into:homeScreenBundleIDs];
+            if (homeScreenBundleIDs.count > 0) break;
+        }
+    }
+
+    for (NSString *bid in homeScreenBundleIDs) {
+        DeskInstalledApp *item = resolveApp(bid, nil);
+        if (item) [result addObject:item];
+    }
+
+    // Source B: LSApplicationWorkspace (catches any newly installed apps not yet flushed to IconState.plist)
     Class workspaceClass = NSClassFromString(@"LSApplicationWorkspace");
     if (workspaceClass) {
         LSApplicationWorkspace *workspace = [workspaceClass defaultWorkspace];
@@ -77,182 +238,29 @@ static NSString *const kDeskOSTweakPrefsFallbackPath = @"/var/mobile/Library/Pre
         if (apps.count == 0 && [workspace respondsToSelector:@selector(allApplications)]) {
             apps = [workspace allApplications];
         }
-
         for (LSApplicationProxy *proxy in apps) {
-            NSString *bundleID = nil;
-            if ([proxy respondsToSelector:@selector(applicationIdentifier)]) {
-                bundleID = proxy.applicationIdentifier;
-            } else if ([proxy respondsToSelector:@selector(bundleIdentifier)]) {
-                bundleID = proxy.bundleIdentifier;
+            NSString *bid = [proxy respondsToSelector:@selector(applicationIdentifier)] ? proxy.applicationIdentifier : nil;
+            if (bid.length == 0 && [proxy respondsToSelector:@selector(bundleIdentifier)]) {
+                bid = proxy.bundleIdentifier;
             }
-            if (bundleID.length == 0 || [bundleID isEqualToString:selfBundleID] || [seenBundleIDs containsObject:bundleID]) {
-                continue;
-            }
-
-            if ([proxy respondsToSelector:@selector(appTags)]) {
-                NSArray *tags = proxy.appTags;
-                if ([tags containsObject:@"hidden"]) {
-                    continue;
-                }
-            }
-
-            BOOL shouldSkip = NO;
-            for (NSString *prefix in hiddenPrefixes) {
-                if ([bundleID hasPrefix:prefix]) {
-                    shouldSkip = YES;
-                    break;
-                }
-            }
-            if (shouldSkip) continue;
-
+            if ([proxy respondsToSelector:@selector(appTags)] && [proxy.appTags containsObject:@"hidden"]) continue;
             NSString *appType = [proxy respondsToSelector:@selector(applicationType)] ? proxy.applicationType : @"";
             if ([appType isEqualToString:@"Internal"]) continue;
 
-            NSString *name = nil;
-            if ([proxy respondsToSelector:@selector(localizedNameForContext:)]) {
-                name = [proxy localizedNameForContext:nil];
-            }
-            if (name.length == 0 && [proxy respondsToSelector:@selector(localizedName)]) {
-                name = proxy.localizedName;
-            }
-            if (name.length == 0 && [proxy respondsToSelector:@selector(itemName)]) {
-                name = proxy.itemName;
-            }
-            if (name.length == 0) {
-                name = [bundleID componentsSeparatedByString:@"."].lastObject ?: bundleID;
-            }
-
-            [seenBundleIDs addObject:bundleID];
-            DeskInstalledApp *item = [[DeskInstalledApp alloc] init];
-            item.bundleIdentifier = bundleID;
-            item.displayName = name;
-            item.isSystemApp = [appType isEqualToString:@"System"] || [bundleID hasPrefix:@"com.apple."];
-            [result addObject:item];
+            DeskInstalledApp *item = resolveApp(bid, proxy);
+            if (item) [result addObject:item];
         }
     }
 
-    // Always supplement with unsandboxed filesystem scan so BOTH third-party and iPad system apps appear reliably
-    NSFileManager *fm = [NSFileManager defaultManager];
-    NSMutableArray<NSDictionary *> *scanTargets = [NSMutableArray array];
-
-    // 1) User & TrollStore apps under /var/containers/Bundle/Application/<UUID>/*.app
-    NSString *userAppsRoot = @"/var/containers/Bundle/Application";
-    NSArray<NSString *> *uuids = [fm contentsOfDirectoryAtPath:userAppsRoot error:nil];
-    for (NSString *uuid in uuids) {
-        NSString *uuidDir = [userAppsRoot stringByAppendingPathComponent:uuid];
-        NSArray<NSString *> *sub = [fm contentsOfDirectoryAtPath:uuidDir error:nil];
-        for (NSString *entry in sub) {
-            if ([entry hasSuffix:@".app"]) {
-                [scanTargets addObject:@{ @"path": [uuidDir stringByAppendingPathComponent:entry], @"isSystem": @NO }];
-            }
-        }
-    }
-
-    // 2) System & Jailbreak apps under /Applications, /System/Applications, and /var/jb/Applications
-    for (NSString *sysRoot in @[@"/Applications", @"/System/Applications", @"/var/jb/Applications"]) {
-        NSArray<NSString *> *entries = [fm contentsOfDirectoryAtPath:sysRoot error:nil];
-        for (NSString *entry in entries) {
-            if ([entry hasSuffix:@".app"]) {
-                BOOL isSys = ![sysRoot isEqualToString:@"/var/jb/Applications"];
-                [scanTargets addObject:@{ @"path": [sysRoot stringByAppendingPathComponent:entry], @"isSystem": @(isSys) }];
-            }
-        }
-    }
-
-    NSDictionary<NSString *, NSString *> *knownSystemNames = @{
-        @"com.apple.mobilesafari": @"Safari 浏览器",
-        @"com.apple.Preferences": @"设置",
-        @"com.apple.mobilenotes": @"备忘录",
-        @"com.apple.DocumentsApp": @"文件",
-        @"com.apple.mobileslideshow": @"照片",
-        @"com.apple.camera": @"相机",
-        @"com.apple.mobilecal": @"日历",
-        @"com.apple.reminders": @"提醒事项",
-        @"com.apple.mobiletimer": @"时钟",
-        @"com.apple.AppStore": @"App Store",
-        @"com.apple.iBooks": @"图书",
-        @"com.apple.Maps": @"地图",
-        @"com.apple.Music": @"音乐",
-        @"com.apple.mobilemail": @"邮件",
-        @"com.apple.MobileSMS": @"信息",
-        @"com.apple.facetime": @"FaceTime 通话",
-        @"com.apple.shortcuts": @"快捷指令",
-        @"com.apple.podcasts": @"播客",
-        @"com.apple.VoiceMemos": @"语音备忘录",
-        @"com.apple.PhotoBooth": @"Photo Booth",
-        @"com.apple.MobileAddressBook": @"通讯录",
-        @"com.apple.tv": @"视频 / TV"
-    };
-
-    for (NSDictionary *target in scanTargets) {
-        NSString *appPath = target[@"path"];
-        NSString *plistPath = [appPath stringByAppendingPathComponent:@"Info.plist"];
-        NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:plistPath];
-        NSString *bundleID = info[@"CFBundleIdentifier"];
-        if (bundleID.length == 0 || [bundleID isEqualToString:selfBundleID] || [seenBundleIDs containsObject:bundleID]) {
-            continue;
-        }
-        BOOL shouldSkip = NO;
-        for (NSString *prefix in hiddenPrefixes) {
-            if ([bundleID hasPrefix:prefix]) {
-                shouldSkip = YES;
-                break;
-            }
-        }
-        if (shouldSkip) continue;
-
+    // Source C: Disk index fallback (for any valid app in /Applications, /var/jb/Applications, or /var/containers/Bundle/Application)
+    for (NSString *bid in diskIndex) {
+        NSDictionary *entry = diskIndex[bid];
+        NSDictionary *info = entry[@"info"];
         NSArray *tags = info[@"SBAppTags"];
         if ([tags isKindOfClass:[NSArray class]] && [tags containsObject:@"hidden"]) continue;
 
-        NSString *name = knownSystemNames[bundleID];
-        if (name.length == 0) {
-            for (NSString *lproj in @[@"zh_CN.lproj", @"zh-Hans.lproj", @"zh_Hans.lproj"]) {
-                NSString *stringsPath = [[appPath stringByAppendingPathComponent:lproj] stringByAppendingPathComponent:@"InfoPlist.strings"];
-                NSDictionary *loc = [NSDictionary dictionaryWithContentsOfFile:stringsPath];
-                if (loc[@"CFBundleDisplayName"]) {
-                    name = loc[@"CFBundleDisplayName"];
-                    break;
-                }
-                if (loc[@"CFBundleName"]) {
-                    name = loc[@"CFBundleName"];
-                    break;
-                }
-            }
-        }
-        if (name.length == 0) name = info[@"CFBundleDisplayName"];
-        if (name.length == 0) name = info[@"CFBundleName"];
-        if (name.length == 0) name = [[appPath lastPathComponent] stringByDeletingPathExtension];
-
-        [seenBundleIDs addObject:bundleID];
-        DeskInstalledApp *item = [[DeskInstalledApp alloc] init];
-        item.bundleIdentifier = bundleID;
-        item.displayName = name;
-        item.isSystemApp = [target[@"isSystem"] boolValue] || [bundleID hasPrefix:@"com.apple."];
-        [result addObject:item];
-    }
-
-    // Guaranteed core iPad system apps check: ensures built-in apps always appear even if /Applications is restricted
-    LSApplicationWorkspace *wsCheck = workspaceClass ? [workspaceClass defaultWorkspace] : nil;
-    SEL isInstalledSel = NSSelectorFromString(@"applicationIsInstalled:");
-    for (NSString *sysBundleID in knownSystemNames) {
-        if ([seenBundleIDs containsObject:sysBundleID]) continue;
-
-        BOOL available = NO;
-        if (wsCheck && [wsCheck respondsToSelector:isInstalledSel]) {
-            available = ((BOOL (*)(id, SEL, NSString *))objc_msgSend)(wsCheck, isInstalledSel, sysBundleID);
-        }
-        if (!available) {
-            // Fallback: check if system icon exists for this bundle ID
-            available = ([self iconForBundleID:sysBundleID] != nil);
-        }
-        if (available) {
-            [seenBundleIDs addObject:sysBundleID];
-            DeskInstalledApp *item = [[DeskInstalledApp alloc] init];
-            item.bundleIdentifier = sysBundleID;
-            item.displayName = knownSystemNames[sysBundleID];
-            item.isSystemApp = YES;
-            [result addObject:item];
-        }
+        DeskInstalledApp *item = resolveApp(bid, nil);
+        if (item) [result addObject:item];
     }
 
     [result sortUsingComparator:^NSComparisonResult(DeskInstalledApp *a, DeskInstalledApp *b) {
@@ -277,7 +285,6 @@ static NSString *const kDeskOSTweakPrefsFallbackPath = @"/var/mobile/Library/Pre
 + (nullable UIImage *)iconForBundleID:(NSString *)bundleID {
     if (bundleID.length == 0) return nil;
     if ([UIImage respondsToSelector:@selector(_applicationIconImageForBundleIdentifier:format:scale:)]) {
-        // format 2 = 60x60 / iPad standard icon, scale = screen scale (2.0 on iPad Air 2)
         CGFloat scale = [UIScreen mainScreen].scale;
         return [UIImage _applicationIconImageForBundleIdentifier:bundleID format:2 scale:scale];
     }
@@ -286,7 +293,6 @@ static NSString *const kDeskOSTweakPrefsFallbackPath = @"/var/mobile/Library/Pre
 
 + (void)exitToStockSpringBoard {
     notify_post("com.deskos.launcher.exitToSpringBoard");
-    // Also suspend app gracefully as fallback if tweak is not installed
     dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.15 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
         UIApplication *app = [UIApplication sharedApplication];
         SEL suspendSel = NSSelectorFromString(@"suspend");

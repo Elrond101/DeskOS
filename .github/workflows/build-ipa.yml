@@ -99,8 +99,8 @@ jobs:
           fi
           chmod -R 0755 .theos/pkg_root/DEBIAN
           chmod 0644 .theos/pkg_root/DEBIAN/control
-          dpkg-deb --root-owner-group -Zxz -b .theos/pkg_root packages/com.deskos.launcher_1.1.2_iphoneos-arm64.deb
-          dpkg-deb -c packages/com.deskos.launcher_1.1.2_iphoneos-arm64.deb
+          dpkg-deb --root-owner-group -Zxz -b .theos/pkg_root packages/com.deskos.launcher_1.1.3_iphoneos-arm64.deb
+          dpkg-deb -c packages/com.deskos.launcher_1.1.3_iphoneos-arm64.deb
           ls -lh packages/
 
       - name: Upload DeskOSLauncher Rootless DEB
