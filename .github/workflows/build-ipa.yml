@@ -74,7 +74,7 @@ jobs:
 
       - name: Install Theos & Patched iOS SDK
         run: |
-          brew install ldid xz dpkg
+          brew install ldid xz dpkg fakeroot
           git clone --recursive --depth 1 https://github.com/theos/theos.git "$HOME/theos"
           mkdir -p "$HOME/theos/sdks"
           curl -fSL "https://github.com/theos/sdks/releases/latest/download/iPhoneOS16.5.sdk.tar.xz" -o /tmp/iPhoneOS16.5.sdk.tar.xz
@@ -82,9 +82,8 @@ jobs:
           ls -la "$HOME/theos/sdks/"
 
       - name: Compile Rootless SpringBoard Tweak
-        env:
-          THEOS: ${{ runner.home }}/theos
         run: |
+          export THEOS="$HOME/theos"
           cd Tweak/DeskOSLauncher
           make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless messages=yes
           ls -lh packages/
