@@ -5,17 +5,32 @@
 
 import UIKit
 
+enum DeskDropHoverStyle: Equatable {
+    case none
+    case openFolder
+    case mergeIntoNewFolder
+}
+
 final class DesktopIconCell: UICollectionViewCell {
     static let reuseID = "DesktopIconCell"
 
     private let iconImageView = UIImageView()
     private let titleLabel = UILabel()
-    private let highlightBackdrop = UIView()
     private var iconWidthConstraint: NSLayoutConstraint?
     private var iconHeightConstraint: NSLayoutConstraint?
 
+    private var baseIcon: UIImage?
+    private var currentIconSize: CGFloat = 62
+    private var currentHoverStyle: DeskDropHoverStyle = .none
+
+    var iconBoundsInCell: CGRect {
+        iconImageView.frame
+    }
+
     override init(frame: CGRect) {
         super.init(frame: frame)
+        backgroundColor = .clear
+        contentView.backgroundColor = .clear
         setupUI()
     }
 
@@ -24,15 +39,6 @@ final class DesktopIconCell: UICollectionViewCell {
     }
 
     private func setupUI() {
-        highlightBackdrop.backgroundColor = UIColor(white: 1.0, alpha: 0.18)
-        highlightBackdrop.layer.cornerRadius = 14
-        highlightBackdrop.layer.cornerCurve = .continuous
-        highlightBackdrop.layer.borderWidth = 1.2
-        highlightBackdrop.layer.borderColor = DeskTheme.accentColor.cgColor
-        highlightBackdrop.alpha = 0
-        highlightBackdrop.translatesAutoresizingMaskIntoConstraints = false
-        contentView.addSubview(highlightBackdrop)
-
         iconImageView.contentMode = .scaleAspectFit
         iconImageView.translatesAutoresizingMaskIntoConstraints = false
         contentView.addSubview(iconImageView)
@@ -55,11 +61,6 @@ final class DesktopIconCell: UICollectionViewCell {
         iconHeightConstraint = hC
 
         NSLayoutConstraint.activate([
-            highlightBackdrop.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 2),
-            highlightBackdrop.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 2),
-            highlightBackdrop.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -2),
-            highlightBackdrop.bottomAnchor.constraint(equalTo: contentView.bottomAnchor, constant: -2),
-
             iconImageView.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 8),
             iconImageView.centerXAnchor.constraint(equalTo: contentView.centerXAnchor),
             wC,
@@ -72,21 +73,48 @@ final class DesktopIconCell: UICollectionViewCell {
     }
 
     func configure(with item: DeskFileItem, iconSize: CGFloat, textColor: UIColor = .white) {
+        currentIconSize = iconSize
         iconWidthConstraint?.constant = iconSize
         iconHeightConstraint?.constant = iconSize
-        iconImageView.image = DeskIconRenderer.shared.icon(for: item, size: iconSize)
+        let rendered = DeskIconRenderer.shared.icon(for: item, size: iconSize)
+        baseIcon = rendered
+        iconImageView.image = rendered
+        iconImageView.transform = .identity
         titleLabel.text = item.displayName
         titleLabel.textColor = textColor
-        setDropTargetHighlighted(false)
+        currentHoverStyle = .none
     }
 
-    func setDropTargetHighlighted(_ highlighted: Bool) {
-        highlightBackdrop.alpha = highlighted ? 1.0 : 0.0
+    func setDropHoverStyle(_ style: DeskDropHoverStyle) {
+        guard currentHoverStyle != style else { return }
+        currentHoverStyle = style
+
+        switch style {
+        case .none:
+            iconImageView.image = baseIcon
+            UIView.animate(withDuration: 0.16) {
+                self.iconImageView.transform = .identity
+            }
+        case .openFolder:
+            iconImageView.image = DeskIconRenderer.shared.openFolderIcon(size: currentIconSize)
+            UIView.animate(withDuration: 0.16) {
+                self.iconImageView.transform = CGAffineTransform(scaleX: 1.12, y: 1.12)
+            }
+        case .mergeIntoNewFolder:
+            iconImageView.image = DeskIconRenderer.shared.mergeFolderIcon(size: currentIconSize)
+            UIView.animate(withDuration: 0.16) {
+                self.iconImageView.transform = CGAffineTransform(scaleX: 1.12, y: 1.12)
+            }
+        }
     }
 
     override var isHighlighted: Bool {
         didSet {
-            contentView.alpha = isHighlighted ? 0.72 : 1.0
+            UIView.animate(withDuration: 0.12) {
+                self.iconImageView.transform = self.isHighlighted
+                    ? CGAffineTransform(scaleX: 1.08, y: 1.08)
+                    : .identity
+            }
         }
     }
 }

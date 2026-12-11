@@ -74,7 +74,7 @@ jobs:
 
       - name: Install Theos & Patched iOS SDK
         run: |
-          brew install ldid xz dpkg fakeroot
+          brew install ldid xz dpkg
           git clone --recursive --depth 1 https://github.com/theos/theos.git "$HOME/theos"
           mkdir -p "$HOME/theos/sdks"
           curl -fSL "https://github.com/theos/sdks/releases/latest/download/iPhoneOS16.5.sdk.tar.xz" -o /tmp/iPhoneOS16.5.sdk.tar.xz
@@ -85,7 +85,21 @@ jobs:
         run: |
           export THEOS="$HOME/theos"
           cd Tweak/DeskOSLauncher
-          make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless messages=yes
+          make stage FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless messages=yes
+          mkdir -p packages
+          # Build rootless .deb directly with dpkg-deb (avoids macOS arm64e/arm64 fakeroot dyld crash)
+          rm -rf .theos/pkg_root
+          mkdir -p .theos/pkg_root
+          cp -a .theos/_/DEBIAN .theos/pkg_root/
+          if [ -d .theos/_/var/jb ]; then
+            cp -a .theos/_/var .theos/pkg_root/
+          else
+            mkdir -p .theos/pkg_root/var/jb
+            find .theos/_ -mindepth 1 -maxdepth 1 ! -name DEBIAN -exec cp -a {} .theos/pkg_root/var/jb/ \;
+          fi
+          chmod -R 0755 .theos/pkg_root/DEBIAN
+          dpkg-deb --root-owner-group -Zxz -b .theos/pkg_root packages/com.deskos.launcher_1.0.0_iphoneos-arm64.deb
+          dpkg-deb -c packages/com.deskos.launcher_1.0.0_iphoneos-arm64.deb
           ls -lh packages/
 
       - name: Upload DeskOSLauncher Rootless DEB

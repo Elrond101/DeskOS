@@ -168,6 +168,24 @@ final class DeskSettings {
         set { defaults.set(newValue, forKey: "scratchpadText") }
     }
 
+    func savedWidgetOrigin(for key: String) -> CGPoint? {
+        guard let str = defaults.string(forKey: "widgetPos.\(key)") else { return nil }
+        let parts = str.split(separator: ",")
+        guard parts.count == 2, let x = Double(parts[0]), let y = Double(parts[1]) else { return nil }
+        return CGPoint(x: x, y: y)
+    }
+
+    func saveWidgetOrigin(_ origin: CGPoint, for key: String) {
+        defaults.set("\(origin.x),\(origin.y)", forKey: "widgetPos.\(key)")
+    }
+
+    func resetWidgetPositions() {
+        for key in ["clock", "system", "scratchpad"] {
+            defaults.removeObject(forKey: "widgetPos.\(key)")
+        }
+        notify()
+    }
+
     // MARK: - Per-Format Default Open Handlers
     func defaultOpenMode(for kind: DeskFileKind) -> DocumentOpenMode {
         let key = "openMode.\(kind.rawValue)"

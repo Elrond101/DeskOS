@@ -2,9 +2,12 @@
 //  DesktopViewController.swift
 //  DeskOS
 //
-//  Main macOS-inspired landscape desktop for iPad Air 2 (iOS 15.8).
-//  Supports desktop folder creation, arbitrary file import, drag-and-drop into folders,
-//  modular desktop widgets, macOS Menu Bar, Dock, Finder, Launchpad, and Spotlight.
+//  Main macOS-inspired landscape desktop for iPad Air 2 (iOS 15.8):
+//  - Clear drag preview (no white square) + subtle background blur during drag
+//  - Half-open folder morph when dragging onto a folder
+//  - Drag file onto another file to merge both into a newly created folder
+//  - Freely draggable modular desktop widgets
+//  - Customizable Desktop & Dock apps
 //
 
 import UIKit
@@ -21,8 +24,9 @@ final class DesktopViewController: UIViewController,
 
     private let wallpaperGradient = CAGradientLayer()
     private let wallpaperImageView = UIImageView()
+    private let dragBlurOverlay = UIVisualEffectView(effect: UIBlurEffect(style: .dark))
     private let menuBar = DesktopMenuBarView()
-    private let widgetsColumn = DesktopWidgetsColumnView()
+    private let widgetsLayer = DesktopWidgetsColumnView()
     private let dockView = DesktopDockView()
     private let desktopCollectionView: UICollectionView
 
@@ -33,7 +37,7 @@ final class DesktopViewController: UIViewController,
         layout.scrollDirection = .vertical
         layout.minimumInteritemSpacing = 12
         layout.minimumLineSpacing = 14
-        layout.sectionInset = UIEdgeInsets(top: 18, left: 22, bottom: 20, right: 16)
+        layout.sectionInset = UIEdgeInsets(top: 18, left: 22, bottom: 20, right: 22)
         self.desktopCollectionView = UICollectionView(frame: .zero, collectionViewLayout: layout)
         super.init(nibName: nil, bundle: nil)
     }
@@ -82,11 +86,21 @@ final class DesktopViewController: UIViewController,
         wallpaperImageView.translatesAutoresizingMaskIntoConstraints = false
         view.addSubview(wallpaperImageView)
 
+        dragBlurOverlay.alpha = 0
+        dragBlurOverlay.isUserInteractionEnabled = false
+        dragBlurOverlay.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(dragBlurOverlay)
+
         NSLayoutConstraint.activate([
             wallpaperImageView.topAnchor.constraint(equalTo: view.topAnchor),
             wallpaperImageView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
             wallpaperImageView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            wallpaperImageView.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+            wallpaperImageView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
+
+            dragBlurOverlay.topAnchor.constraint(equalTo: view.topAnchor),
+            dragBlurOverlay.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            dragBlurOverlay.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            dragBlurOverlay.bottomAnchor.constraint(equalTo: view.bottomAnchor)
         ])
     }
 
@@ -110,8 +124,9 @@ final class DesktopViewController: UIViewController,
         let canvasLongPress = UILongPressGestureRecognizer(target: self, action: #selector(handleDesktopLongPress(_:)))
         desktopCollectionView.addGestureRecognizer(canvasLongPress)
 
-        widgetsColumn.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(widgetsColumn)
+        // Draggable widgets overlay layer (empty areas pass touches through to desktop icons)
+        widgetsLayer.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(widgetsLayer)
 
         dockView.delegate = self
         dockView.translatesAutoresizingMaskIntoConstraints = false
@@ -123,14 +138,15 @@ final class DesktopViewController: UIViewController,
             menuBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             menuBar.heightAnchor.constraint(equalToConstant: DeskTheme.menuBarHeight),
 
-            widgetsColumn.topAnchor.constraint(equalTo: menuBar.bottomAnchor, constant: 20),
-            widgetsColumn.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -22),
-            widgetsColumn.widthAnchor.constraint(equalToConstant: 248),
-
             desktopCollectionView.topAnchor.constraint(equalTo: menuBar.bottomAnchor),
             desktopCollectionView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            desktopCollectionView.trailingAnchor.constraint(equalTo: widgetsColumn.leadingAnchor, constant: -12),
+            desktopCollectionView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
             desktopCollectionView.bottomAnchor.constraint(equalTo: dockView.topAnchor, constant: -10),
+
+            widgetsLayer.topAnchor.constraint(equalTo: menuBar.bottomAnchor),
+            widgetsLayer.leadingAnchor.constraint(equalTo: view.leadingAnchor),
+            widgetsLayer.trailingAnchor.constraint(equalTo: view.trailingAnchor),
+            widgetsLayer.bottomAnchor.constraint(equalTo: dockView.topAnchor, constant: -10),
 
             dockView.centerXAnchor.constraint(equalTo: view.centerXAnchor),
             dockView.bottomAnchor.constraint(equalTo: view.bottomAnchor, constant: -DeskTheme.dockBottomMargin),
@@ -150,7 +166,7 @@ final class DesktopViewController: UIViewController,
             wallpaperGradient.colors = preset.gradientColors
         }
 
-        widgetsColumn.reloadVisibility()
+        widgetsLayer.reloadVisibility()
         dockView.rebuildItems()
         desktopCollectionView.collectionViewLayout.invalidateLayout()
         desktopCollectionView.reloadData()
@@ -168,13 +184,14 @@ final class DesktopViewController: UIViewController,
         guard gesture.state == .began else { return }
         let pt = gesture.location(in: desktopCollectionView)
         if desktopCollectionView.indexPathForItem(at: pt) != nil {
-            return // Handled by UIContextMenuInteraction on the cell
+            return
         }
         let sheet = UIAlertController(title: "桌面快捷操作", message: nil, preferredStyle: .actionSheet)
         sheet.addAction(UIAlertAction(title: "新建文件夹", style: .default) { [weak self] _ in self?.menuBarDidRequestNewFolder() })
         sheet.addAction(UIAlertAction(title: "新建手写 PDF 笔记本", style: .default) { [weak self] _ in self?.menuBarDidRequestNewPDFNotebook() })
         sheet.addAction(UIAlertAction(title: "新建 Markdown 笔记", style: .default) { [weak self] _ in self?.menuBarDidRequestNewNote() })
         sheet.addAction(UIAlertAction(title: "从「文件」导入任意格式…", style: .default) { [weak self] _ in self?.menuBarDidRequestImportFile() })
+        sheet.addAction(UIAlertAction(title: "自定义桌面与任务栏应用…", style: .default) { [weak self] _ in self?.menuBarDidRequestCustomizeApps() })
         sheet.addAction(UIAlertAction(title: "个性化与系统设置…", style: .default) { [weak self] _ in self?.menuBarDidRequestSettings() })
         sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
 
@@ -263,7 +280,7 @@ final class DesktopViewController: UIViewController,
         present(alert, animated: true)
     }
 
-    // MARK: - Drag & Drop Files directly into Desktop Folders
+    // MARK: - Enhanced Drag & Drop (Clear Preview, Open Folder Morph, File+File Merge)
     func collectionView(_ collectionView: UICollectionView, itemsForBeginning session: UIDragSession, at indexPath: IndexPath) -> [UIDragItem] {
         let item = desktopItems[indexPath.item]
         let provider = NSItemProvider(object: item.url.path as NSString)
@@ -272,36 +289,70 @@ final class DesktopViewController: UIViewController,
         return [dragItem]
     }
 
+    func collectionView(_ collectionView: UICollectionView, dragPreviewParametersForItemAt indexPath: IndexPath) -> UIDragPreviewParameters? {
+        let params = UIDragPreviewParameters()
+        params.backgroundColor = .clear
+        if let cell = collectionView.cellForItem(at: indexPath) as? DesktopIconCell {
+            params.visiblePath = UIBezierPath(roundedRect: cell.iconBoundsInCell.insetBy(dx: -4, dy: -4), cornerRadius: 16)
+        }
+        return params
+    }
+
+    func collectionView(_ collectionView: UICollectionView, dragSessionWillBegin session: UIDragSession) {
+        UIView.animate(withDuration: 0.2) {
+            self.dragBlurOverlay.alpha = 0.30
+        }
+    }
+
+    func collectionView(_ collectionView: UICollectionView, dragSessionDidEnd session: UIDragSession) {
+        clearDropHoverStates()
+        UIView.animate(withDuration: 0.2) {
+            self.dragBlurOverlay.alpha = 0
+        }
+    }
+
     func collectionView(_ collectionView: UICollectionView, dropSessionDidUpdate session: UIDropSession, withDestinationIndexPath destinationIndexPath: IndexPath?) -> UICollectionViewDropProposal {
-        // Clear previous drop highlights
-        for visibleCell in collectionView.visibleCells {
-            (visibleCell as? DesktopIconCell)?.setDropTargetHighlighted(false)
+        clearDropHoverStates()
+        guard let dest = destinationIndexPath, dest.item < desktopItems.count else {
+            return UICollectionViewDropProposal(operation: .cancel)
         }
-        if let dest = destinationIndexPath, dest.item < desktopItems.count, desktopItems[dest.item].isDirectory {
-            (collectionView.cellForItem(at: dest) as? DesktopIconCell)?.setDropTargetHighlighted(true)
-            return UICollectionViewDropProposal(operation: .move, intent: .insertIntoDestinationIndexPath)
+        let target = desktopItems[dest.item]
+        if let dragged = session.items.first?.localObject as? DeskFileItem, dragged.url == target.url {
+            return UICollectionViewDropProposal(operation: .cancel)
         }
-        return UICollectionViewDropProposal(operation: .cancel)
+        if let cell = collectionView.cellForItem(at: dest) as? DesktopIconCell {
+            cell.setDropHoverStyle(target.isDirectory ? .openFolder : .mergeIntoNewFolder)
+        }
+        return UICollectionViewDropProposal(operation: .move, intent: .insertIntoDestinationIndexPath)
     }
 
     func collectionView(_ collectionView: UICollectionView, dropSessionDidExit session: UIDropSession) {
-        for visibleCell in collectionView.visibleCells {
-            (visibleCell as? DesktopIconCell)?.setDropTargetHighlighted(false)
-        }
+        clearDropHoverStates()
     }
 
     func collectionView(_ collectionView: UICollectionView, performDropWith coordinator: UICollectionViewDropCoordinator) {
-        for visibleCell in collectionView.visibleCells {
-            (visibleCell as? DesktopIconCell)?.setDropTargetHighlighted(false)
-        }
+        clearDropHoverStates()
         guard let dest = coordinator.destinationIndexPath, dest.item < desktopItems.count else { return }
-        let targetFolder = desktopItems[dest.item]
-        guard targetFolder.isDirectory else { return }
+        let target = desktopItems[dest.item]
 
         for dropItem in coordinator.items {
-            if let dragged = dropItem.dragItem.localObject as? DeskFileItem, dragged.url != targetFolder.url {
-                _ = DeskFileManager.shared.moveItem(at: dragged.url, toDirectory: targetFolder.url)
+            guard let dragged = dropItem.dragItem.localObject as? DeskFileItem, dragged.url != target.url else { continue }
+            if target.isDirectory {
+                _ = DeskFileManager.shared.moveItem(at: dragged.url, toDirectory: target.url)
+            } else {
+                _ = DeskFileManager.shared.mergeItemsIntoNewFolder(
+                    firstURL: target.url,
+                    secondURL: dragged.url,
+                    folderName: "新建文件夹",
+                    in: DeskFileManager.shared.desktopURL
+                )
             }
+        }
+    }
+
+    private func clearDropHoverStates() {
+        for visibleCell in desktopCollectionView.visibleCells {
+            (visibleCell as? DesktopIconCell)?.setDropHoverStyle(.none)
         }
     }
 
@@ -333,7 +384,8 @@ final class DesktopViewController: UIViewController,
             let name = alert.textFields?.first?.text ?? "未命名笔记"
             if let url = DeskFileManager.shared.createNote(named: name, in: DeskFileManager.shared.desktopURL) {
                 let editor = QuickNoteEditorViewController(fileURL: url)
-                editor.modalPresentationStyle = .formSheet
+                editor.modalPresentationStyle = .overFullScreen
+                editor.modalTransitionStyle = .crossDissolve
                 self?.present(editor, animated: true)
             }
         })
@@ -348,7 +400,8 @@ final class DesktopViewController: UIViewController,
             let name = alert.textFields?.first?.text ?? "手写笔记本"
             if let url = DeskFileManager.shared.createBlankPDFNotebook(named: name, pageCount: 5, ruled: true, in: DeskFileManager.shared.desktopURL) {
                 let reader = PDFNoteReaderViewController(fileURL: url)
-                reader.modalPresentationStyle = .fullScreen
+                reader.modalPresentationStyle = .overFullScreen
+                reader.modalTransitionStyle = .crossDissolve
                 self?.present(reader, animated: true)
             }
         })
@@ -380,10 +433,18 @@ final class DesktopViewController: UIViewController,
         present(nav, animated: true)
     }
 
+    func menuBarDidRequestCustomizeApps() {
+        let vc = AppCustomizationViewController(initialMode: .desktop)
+        let nav = UINavigationController(rootViewController: vc)
+        nav.modalPresentationStyle = .formSheet
+        nav.preferredContentSize = CGSize(width: 640, height: 560)
+        present(nav, animated: true)
+    }
+
     func menuBarDidRequestPurgeMemory() {
         DeskMemoryOptimizer.shared.purgeCaches()
         menuBar.updateStatus()
-        widgetsColumn.updateMetrics()
+        widgetsLayer.updateMetrics()
     }
 
     func menuBarDidRequestExitToSpringBoard() {
@@ -435,5 +496,13 @@ final class DesktopViewController: UIViewController,
 
     func dockDidTapApp(bundleID: String) {
         _ = PrivateAppBridge.launchApplication(withBundleID: bundleID)
+    }
+
+    func dockDidRequestCustomizeApps() {
+        let vc = AppCustomizationViewController(initialMode: .dock)
+        let nav = UINavigationController(rootViewController: vc)
+        nav.modalPresentationStyle = .formSheet
+        nav.preferredContentSize = CGSize(width: 640, height: 560)
+        present(nav, animated: true)
     }
 }

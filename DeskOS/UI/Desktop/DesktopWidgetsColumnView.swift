@@ -2,26 +2,30 @@
 //  DesktopWidgetsColumnView.swift
 //  DeskOS
 //
-//  Modular macOS-style desktop widgets (Clock, RAM Optimizer, Scratchpad).
-//  Each widget can be individually enabled or disabled in Settings.
+//  Freely draggable modular desktop widgets (Clock, Performance Monitor, Scratchpad).
+//  Each widget can be dragged anywhere on the desktop and remembers its (x, y) position.
+//  Empty areas pass touches directly through to the desktop icon grid underneath.
 //
 
 import UIKit
 
-final class DesktopWidgetsColumnView: UIStackView, UITextViewDelegate {
+final class DesktopWidgetsColumnView: UIView, UITextViewDelegate {
 
-    private let clockCard = UIView()
+    private let clockCard = DraggableWidgetCard(widgetKey: "clock")
     private let timeLabel = UILabel()
     private let dateLabel = UILabel()
 
-    private let sysCard = UIView()
+    private let sysCard = DraggableWidgetCard(widgetKey: "system")
     private let sysStatsLabel = UILabel()
     private let sysProgress = UIProgressView(progressViewStyle: .default)
 
-    private let scratchCard = UIView()
+    private let scratchCard = DraggableWidgetCard(widgetKey: "scratchpad")
     private let scratchTextView = UITextView()
 
     private var timer: Timer?
+    private var didInitialLayout = false
+
+    private let widgetWidth: CGFloat = 248
 
     private let timeFmt: DateFormatter = {
         let f = DateFormatter()
@@ -38,9 +42,7 @@ final class DesktopWidgetsColumnView: UIStackView, UITextViewDelegate {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
-        axis = .vertical
-        spacing = 14
-        alignment = .fill
+        backgroundColor = .clear
         setupClockWidget()
         setupSystemWidget()
         setupScratchpadWidget()
@@ -48,12 +50,34 @@ final class DesktopWidgetsColumnView: UIStackView, UITextViewDelegate {
         startUpdates()
     }
 
-    required init(coder: NSCoder) {
+    required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
     }
 
     deinit {
         timer?.invalidate()
+    }
+
+    /// Pass touches through empty areas so the desktop grid underneath remains 100% interactive
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        for subview in subviews.reversed() where !subview.isHidden && subview.alpha > 0.01 {
+            let converted = subview.convert(point, from: self)
+            if let hit = subview.hitTest(converted, with: event) {
+                return hit
+            }
+        }
+        return nil
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard bounds.width > 100 && bounds.height > 100 else { return }
+        if !didInitialLayout {
+            didInitialLayout = true
+            layoutWidgetsFromSavedOrDefault()
+        } else {
+            clampAllWidgetsToBounds()
+        }
     }
 
     func reloadVisibility() {
@@ -65,6 +89,39 @@ final class DesktopWidgetsColumnView: UIStackView, UITextViewDelegate {
         DeskTheme.styleGlassSurface(clockCard, cornerRadius: 18)
         DeskTheme.styleGlassSurface(sysCard, cornerRadius: 18)
         DeskTheme.styleGlassSurface(scratchCard, cornerRadius: 18)
+
+        if didInitialLayout {
+            layoutWidgetsFromSavedOrDefault()
+        }
+    }
+
+    private func layoutWidgetsFromSavedOrDefault() {
+        let rightX = max(16, bounds.width - widgetWidth - 22)
+        let topStart: CGFloat = 18
+
+        let clockSize = CGSize(width: widgetWidth, height: 102)
+        let sysSize = CGSize(width: widgetWidth, height: 112)
+        let scratchSize = CGSize(width: widgetWidth, height: 176)
+
+        let clockOrigin = DeskSettings.shared.savedWidgetOrigin(for: "clock") ?? CGPoint(x: rightX, y: topStart)
+        let sysOrigin = DeskSettings.shared.savedWidgetOrigin(for: "system") ?? CGPoint(x: rightX, y: topStart + clockSize.height + 14)
+        let scratchOrigin = DeskSettings.shared.savedWidgetOrigin(for: "scratchpad") ?? CGPoint(x: rightX, y: topStart + clockSize.height + sysSize.height + 28)
+
+        clockCard.frame = CGRect(origin: clockOrigin, size: clockSize)
+        sysCard.frame = CGRect(origin: sysOrigin, size: sysSize)
+        scratchCard.frame = CGRect(origin: scratchOrigin, size: scratchSize)
+        clampAllWidgetsToBounds()
+    }
+
+    private func clampAllWidgetsToBounds() {
+        for card in [clockCard, sysCard, scratchCard] {
+            var f = card.frame
+            let maxX = max(12, bounds.width - f.width - 12)
+            let maxY = max(12, bounds.height - f.height - 12)
+            f.origin.x = min(max(12, f.origin.x), maxX)
+            f.origin.y = min(max(12, f.origin.y), maxY)
+            card.frame = f
+        }
     }
 
     private func setupClockWidget() {
@@ -85,10 +142,9 @@ final class DesktopWidgetsColumnView: UIStackView, UITextViewDelegate {
             timeLabel.trailingAnchor.constraint(equalTo: clockCard.trailingAnchor, constant: -18),
 
             dateLabel.topAnchor.constraint(equalTo: timeLabel.bottomAnchor, constant: 2),
-            dateLabel.leadingAnchor.constraint(equalTo: clockCard.leadingAnchor, constant: 18),
-            dateLabel.bottomAnchor.constraint(equalTo: clockCard.bottomAnchor, constant: -14)
+            dateLabel.leadingAnchor.constraint(equalTo: clockCard.leadingAnchor, constant: 18)
         ])
-        addArrangedSubview(clockCard)
+        addSubview(clockCard)
     }
 
     private func setupSystemWidget() {
@@ -136,17 +192,16 @@ final class DesktopWidgetsColumnView: UIStackView, UITextViewDelegate {
             sysProgress.topAnchor.constraint(equalTo: sysStatsLabel.bottomAnchor, constant: 10),
             sysProgress.leadingAnchor.constraint(equalTo: sysCard.leadingAnchor, constant: 16),
             sysProgress.trailingAnchor.constraint(equalTo: sysCard.trailingAnchor, constant: -16),
-            sysProgress.heightAnchor.constraint(equalToConstant: 5),
-            sysProgress.bottomAnchor.constraint(equalTo: sysCard.bottomAnchor, constant: -14)
+            sysProgress.heightAnchor.constraint(equalToConstant: 5)
         ])
-        addArrangedSubview(sysCard)
+        addSubview(sysCard)
     }
 
     private func setupScratchpadWidget() {
         DeskTheme.styleGlassSurface(scratchCard, cornerRadius: 18)
         let header = UILabel()
-        header.text = "桌面便签"
-        header.font = .systemFont(ofSize: 12.5, weight: .semibold)
+        header.text = "桌面便签（按住顶部可拖动）"
+        header.font = .systemFont(ofSize: 12, weight: .semibold)
         header.textColor = UIColor(red: 1.0, green: 0.82, blue: 0.30, alpha: 1.0)
         header.translatesAutoresizingMaskIntoConstraints = false
 
@@ -165,14 +220,14 @@ final class DesktopWidgetsColumnView: UIStackView, UITextViewDelegate {
         NSLayoutConstraint.activate([
             header.topAnchor.constraint(equalTo: scratchCard.topAnchor, constant: 12),
             header.leadingAnchor.constraint(equalTo: scratchCard.leadingAnchor, constant: 16),
+            header.trailingAnchor.constraint(equalTo: scratchCard.trailingAnchor, constant: -16),
 
             scratchTextView.topAnchor.constraint(equalTo: header.bottomAnchor, constant: 8),
             scratchTextView.leadingAnchor.constraint(equalTo: scratchCard.leadingAnchor, constant: 16),
             scratchTextView.trailingAnchor.constraint(equalTo: scratchCard.trailingAnchor, constant: -16),
-            scratchTextView.heightAnchor.constraint(equalToConstant: 120),
             scratchTextView.bottomAnchor.constraint(equalTo: scratchCard.bottomAnchor, constant: -12)
         ])
-        addArrangedSubview(scratchCard)
+        addSubview(scratchCard)
     }
 
     private func startUpdates() {
@@ -202,5 +257,51 @@ final class DesktopWidgetsColumnView: UIStackView, UITextViewDelegate {
 
     func textViewDidChange(_ textView: UITextView) {
         DeskSettings.shared.scratchpadText = textView.text
+    }
+}
+
+private final class DraggableWidgetCard: UIView {
+    let widgetKey: String
+    private var dragStartOrigin: CGPoint = .zero
+
+    init(widgetKey: String) {
+        self.widgetKey = widgetKey
+        super.init(frame: .zero)
+        let pan = UIPanGestureRecognizer(target: self, action: #selector(handlePan(_:)))
+        pan.cancelsTouchesInView = false
+        addGestureRecognizer(pan)
+    }
+
+    required init?(coder: NSCoder) {
+        fatalError("init(coder:) has not been implemented")
+    }
+
+    @objc private func handlePan(_ gesture: UIPanGestureRecognizer) {
+        guard let container = superview else { return }
+        switch gesture.state {
+        case .began:
+            dragStartOrigin = frame.origin
+            container.bringSubviewToFront(self)
+            UIView.animate(withDuration: 0.14) {
+                self.transform = CGAffineTransform(scaleX: 1.03, y: 1.03)
+                self.alpha = 0.92
+            }
+        case .changed:
+            let t = gesture.translation(in: container)
+            let maxX = max(12, container.bounds.width - bounds.width - 12)
+            let maxY = max(12, container.bounds.height - bounds.height - 12)
+            let newX = min(max(12, dragStartOrigin.x + t.x), maxX)
+            let newY = min(max(12, dragStartOrigin.y + t.y), maxY)
+            center = CGPoint(x: newX + bounds.width / 2, y: newY + bounds.height / 2)
+        case .ended, .cancelled:
+            UIView.animate(withDuration: 0.16) {
+                self.transform = .identity
+                self.alpha = 1.0
+            } completion: { _ in
+                DeskSettings.shared.saveWidgetOrigin(self.frame.origin, for: self.widgetKey)
+            }
+        default:
+            break
+        }
     }
 }

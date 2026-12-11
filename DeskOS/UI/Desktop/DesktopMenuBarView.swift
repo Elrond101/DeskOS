@@ -15,6 +15,7 @@ protocol DesktopMenuBarDelegate: AnyObject {
     func menuBarDidRequestPurgeMemory()
     func menuBarDidRequestExitToSpringBoard()
     func menuBarDidRequestChangeWallpaper()
+    func menuBarDidRequestCustomizeApps()
 }
 
 final class DesktopMenuBarView: UIView {
@@ -105,6 +106,9 @@ final class DesktopMenuBarView: UIView {
         let viewMenuBtn = makeMenuButton(title: "视图", isBold: false)
         viewMenuBtn.showsMenuAsPrimaryAction = true
         viewMenuBtn.menu = UIMenu(title: "桌面个性化", children: [
+            UIAction(title: "自定义桌面与任务栏应用…", image: UIImage(systemName: "square.grid.2x2")) { [weak self] _ in
+                self?.delegate?.menuBarDidRequestCustomizeApps()
+            },
             UIAction(title: "切换壁纸与外观…", image: UIImage(systemName: "photo.on.rectangle")) { [weak self] _ in
                 self?.delegate?.menuBarDidRequestChangeWallpaper()
             },

@@ -14,6 +14,7 @@ import PhotosUI
 final class SettingsViewController: UITableViewController, PHPickerViewControllerDelegate {
 
     private enum Section: Int, CaseIterable {
+        case appCustomization
         case defaultHandlers
         case modularWidgets
         case appearance
@@ -21,8 +22,9 @@ final class SettingsViewController: UITableViewController, PHPickerViewControlle
 
         var title: String {
             switch self {
+            case .appCustomization: return "自定义桌面与任务栏应用"
             case .defaultHandlers: return "文档与笔记默认打开方式（点击切换）"
-            case .modularWidgets: return "桌面模块化小组件"
+            case .modularWidgets: return "桌面模块化小组件（可自由拖动）"
             case .appearance: return "外观与性能（iPad Air 2 专项优化）"
             case .jailbreakAndMemory: return "越狱开机接管与内存优化"
             }
@@ -67,8 +69,9 @@ final class SettingsViewController: UITableViewController, PHPickerViewControlle
 
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         switch Section(rawValue: section)! {
+        case .appCustomization: return 2
         case .defaultHandlers: return configurableKinds.count
-        case .modularWidgets: return 3
+        case .modularWidgets: return 4
         case .appearance: return 4
         case .jailbreakAndMemory: return 3
         }
@@ -82,6 +85,16 @@ final class SettingsViewController: UITableViewController, PHPickerViewControlle
         let s = DeskSettings.shared
 
         switch Section(rawValue: indexPath.section)! {
+        case .appCustomization:
+            if indexPath.row == 0 {
+                cell.textLabel?.text = "管理桌面显示的软件"
+                cell.detailTextLabel?.text = "\(DeskFileManager.shared.desktopAppShortcutBundleIDs().count) 个"
+            } else {
+                cell.textLabel?.text = "管理底部任务栏 (Dock) 软件"
+                cell.detailTextLabel?.text = "\(s.pinnedDockBundleIDs.count) 个"
+            }
+            cell.accessoryType = .disclosureIndicator
+
         case .defaultHandlers:
             let (kind, label) = configurableKinds[indexPath.row]
             cell.textLabel?.text = label
@@ -89,6 +102,11 @@ final class SettingsViewController: UITableViewController, PHPickerViewControlle
             cell.accessoryType = .disclosureIndicator
 
         case .modularWidgets:
+            if indexPath.row == 3 {
+                cell.textLabel?.text = "重置所有小组件到默认位置"
+                cell.textLabel?.textColor = DeskTheme.accentColor
+                return cell
+            }
             let sw = UISwitch()
             sw.tag = indexPath.row
             sw.addTarget(self, action: #selector(widgetSwitchChanged(_:)), for: .valueChanged)
@@ -154,12 +172,19 @@ final class SettingsViewController: UITableViewController, PHPickerViewControlle
         tableView.deselectRow(at: indexPath, animated: true)
 
         switch Section(rawValue: indexPath.section)! {
+        case .appCustomization:
+            let mode: AppCustomizationViewController.Mode = (indexPath.row == 0) ? .desktop : .dock
+            let vc = AppCustomizationViewController(initialMode: mode)
+            navigationController?.pushViewController(vc, animated: true)
+
         case .defaultHandlers:
             let (kind, label) = configurableKinds[indexPath.row]
             presentOpenModePicker(for: kind, title: label)
 
         case .modularWidgets:
-            break
+            if indexPath.row == 3 {
+                DeskSettings.shared.resetWidgetPositions()
+            }
 
         case .appearance:
             if indexPath.row == 0 {

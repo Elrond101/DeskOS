@@ -2,14 +2,14 @@
 //  FinderWindowViewController.swift
 //  DeskOS
 //
-//  macOS-style floating Finder window supporting folder navigation, file import (any format),
-//  drag-and-drop into subfolders, rename, duplicate, move, and Trash management.
+//  macOS-style floating Finder window with Red/Yellow/Green controls (Close, Shrink & Drag, Maximize),
+//  clear drag preview, half-open folder morph, and drag-file-onto-file merge into new folder.
 //
 
 import UIKit
 import UniformTypeIdentifiers
 
-final class FinderWindowViewController: UIViewController,
+final class FinderWindowViewController: DeskFloatingWindowViewController,
                                         UICollectionViewDataSource,
                                         UICollectionViewDelegateFlowLayout,
                                         UICollectionViewDragDelegate,
@@ -20,13 +20,11 @@ final class FinderWindowViewController: UIViewController,
     private var directoryStack: [URL] = []
     private var items: [DeskFileItem] = []
 
-    private let windowCard = UIView()
-    private let titleBar = UIView()
     private let backButton = UIButton(type: .system)
-    private let titleLabel = UILabel()
     private let emptyTrashButton = UIButton(type: .system)
     private let collectionView: UICollectionView
     private let emptyHintLabel = UILabel()
+    private let dragBlurOverlay = UIVisualEffectView(effect: UIBlurEffect(style: .dark))
 
     init(directoryURL: URL) {
         self.currentDirectoryURL = directoryURL
@@ -42,12 +40,9 @@ final class FinderWindowViewController: UIViewController,
         fatalError("init(coder:) has not been implemented")
     }
 
-    override var prefersStatusBarHidden: Bool { true }
-
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = UIColor(white: 0, alpha: 0.36)
-        setupWindowCard()
+        setupFinderUI()
         reloadItems()
 
         NotificationCenter.default.addObserver(
@@ -58,46 +53,17 @@ final class FinderWindowViewController: UIViewController,
         )
     }
 
-    private func setupWindowCard() {
-        // Tap outside window to dismiss
-        let bgTap = UITapGestureRecognizer(target: self, action: #selector(didTapBackdrop(_:)))
-        bgTap.cancelsTouchesInView = false
-        view.addGestureRecognizer(bgTap)
-
-        windowCard.backgroundColor = DeskTheme.windowBodyBackground
-        windowCard.layer.cornerRadius = 18
-        windowCard.layer.cornerCurve = .continuous
-        windowCard.layer.borderWidth = 1.0
-        windowCard.layer.borderColor = DeskTheme.hairlineBorder.cgColor
-        windowCard.clipsToBounds = true
-        windowCard.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(windowCard)
-
-        // macOS Title Bar
-        titleBar.backgroundColor = DeskTheme.windowChromeBackground
-        titleBar.translatesAutoresizingMaskIntoConstraints = false
-        windowCard.addSubview(titleBar)
-
-        // Red Traffic Light Close Button
-        let closeDot = UIButton(type: .custom)
-        closeDot.backgroundColor = UIColor(red: 1.0, green: 0.37, blue: 0.34, alpha: 1.0)
-        closeDot.layer.cornerRadius = 7
-        closeDot.translatesAutoresizingMaskIntoConstraints = false
-        closeDot.addTarget(self, action: #selector(didTapClose), for: .touchUpInside)
-
+    private func setupFinderUI() {
         backButton.setImage(UIImage(systemName: "chevron.left"), for: .normal)
         backButton.tintColor = DeskTheme.primaryText
         backButton.translatesAutoresizingMaskIntoConstraints = false
         backButton.addTarget(self, action: #selector(didTapBack), for: .touchUpInside)
-
-        titleLabel.font = .systemFont(ofSize: 15, weight: .semibold)
-        titleLabel.textColor = DeskTheme.primaryText
-        titleLabel.translatesAutoresizingMaskIntoConstraints = false
+        titleBar.addSubview(backButton)
 
         let addBtn = UIButton(type: .system)
         addBtn.setImage(UIImage(systemName: "plus.circle.fill"), for: .normal)
         addBtn.setTitle(" 新建/导入", for: .normal)
-        addBtn.titleLabel?.font = .systemFont(ofSize: 13.5, weight: .medium)
+        addBtn.titleLabel?.font = .systemFont(ofSize: 13, weight: .medium)
         addBtn.tintColor = DeskTheme.accentColor
         addBtn.showsMenuAsPrimaryAction = true
         addBtn.menu = UIMenu(title: "在当前文件夹中", children: [
@@ -115,20 +81,20 @@ final class FinderWindowViewController: UIViewController,
             }
         ])
         addBtn.translatesAutoresizingMaskIntoConstraints = false
+        titleBar.addSubview(addBtn)
 
         emptyTrashButton.setTitle("清空废纸篓", for: .normal)
-        emptyTrashButton.titleLabel?.font = .systemFont(ofSize: 13, weight: .semibold)
+        emptyTrashButton.titleLabel?.font = .systemFont(ofSize: 12.5, weight: .semibold)
         emptyTrashButton.setTitleColor(UIColor(red: 1.0, green: 0.42, blue: 0.40, alpha: 1), for: .normal)
         emptyTrashButton.addTarget(self, action: #selector(didTapEmptyTrash), for: .touchUpInside)
         emptyTrashButton.translatesAutoresizingMaskIntoConstraints = false
-
-        titleBar.addSubview(closeDot)
-        titleBar.addSubview(backButton)
-        titleBar.addSubview(titleLabel)
-        titleBar.addSubview(addBtn)
         titleBar.addSubview(emptyTrashButton)
 
-        // CollectionView
+        dragBlurOverlay.alpha = 0
+        dragBlurOverlay.isUserInteractionEnabled = false
+        dragBlurOverlay.translatesAutoresizingMaskIntoConstraints = false
+        contentContainer.addSubview(dragBlurOverlay)
+
         collectionView.backgroundColor = .clear
         collectionView.dataSource = self
         collectionView.delegate = self
@@ -137,7 +103,7 @@ final class FinderWindowViewController: UIViewController,
         collectionView.dragInteractionEnabled = true
         collectionView.register(DesktopIconCell.self, forCellWithReuseIdentifier: DesktopIconCell.reuseID)
         collectionView.translatesAutoresizingMaskIntoConstraints = false
-        windowCard.addSubview(collectionView)
+        contentContainer.addSubview(collectionView)
 
         emptyHintLabel.text = "此文件夹为空\n点击右上角「新建/导入」添加任意格式文件"
         emptyHintLabel.numberOfLines = 2
@@ -145,40 +111,27 @@ final class FinderWindowViewController: UIViewController,
         emptyHintLabel.font = .systemFont(ofSize: 14, weight: .medium)
         emptyHintLabel.textColor = DeskTheme.secondaryText
         emptyHintLabel.translatesAutoresizingMaskIntoConstraints = false
-        windowCard.addSubview(emptyHintLabel)
+        contentContainer.addSubview(emptyHintLabel)
 
         NSLayoutConstraint.activate([
-            windowCard.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            windowCard.centerYAnchor.constraint(equalTo: view.centerYAnchor),
-            windowCard.widthAnchor.constraint(equalTo: view.widthAnchor, multiplier: 0.78),
-            windowCard.heightAnchor.constraint(equalTo: view.heightAnchor, multiplier: 0.76),
-
-            titleBar.topAnchor.constraint(equalTo: windowCard.topAnchor),
-            titleBar.leadingAnchor.constraint(equalTo: windowCard.leadingAnchor),
-            titleBar.trailingAnchor.constraint(equalTo: windowCard.trailingAnchor),
-            titleBar.heightAnchor.constraint(equalToConstant: 46),
-
-            closeDot.leadingAnchor.constraint(equalTo: titleBar.leadingAnchor, constant: 16),
-            closeDot.centerYAnchor.constraint(equalTo: titleBar.centerYAnchor),
-            closeDot.widthAnchor.constraint(equalToConstant: 14),
-            closeDot.heightAnchor.constraint(equalToConstant: 14),
-
-            backButton.leadingAnchor.constraint(equalTo: closeDot.trailingAnchor, constant: 16),
+            backButton.leadingAnchor.constraint(equalTo: titleBar.leadingAnchor, constant: 90),
             backButton.centerYAnchor.constraint(equalTo: titleBar.centerYAnchor),
 
-            titleLabel.leadingAnchor.constraint(equalTo: backButton.trailingAnchor, constant: 8),
-            titleLabel.centerYAnchor.constraint(equalTo: titleBar.centerYAnchor),
-
-            addBtn.trailingAnchor.constraint(equalTo: titleBar.trailingAnchor, constant: -16),
+            addBtn.trailingAnchor.constraint(equalTo: titleBar.trailingAnchor, constant: -14),
             addBtn.centerYAnchor.constraint(equalTo: titleBar.centerYAnchor),
 
-            emptyTrashButton.trailingAnchor.constraint(equalTo: addBtn.leadingAnchor, constant: -16),
+            emptyTrashButton.trailingAnchor.constraint(equalTo: addBtn.leadingAnchor, constant: -12),
             emptyTrashButton.centerYAnchor.constraint(equalTo: titleBar.centerYAnchor),
 
-            collectionView.topAnchor.constraint(equalTo: titleBar.bottomAnchor),
-            collectionView.leadingAnchor.constraint(equalTo: windowCard.leadingAnchor),
-            collectionView.trailingAnchor.constraint(equalTo: windowCard.trailingAnchor),
-            collectionView.bottomAnchor.constraint(equalTo: windowCard.bottomAnchor),
+            dragBlurOverlay.topAnchor.constraint(equalTo: contentContainer.topAnchor),
+            dragBlurOverlay.leadingAnchor.constraint(equalTo: contentContainer.leadingAnchor),
+            dragBlurOverlay.trailingAnchor.constraint(equalTo: contentContainer.trailingAnchor),
+            dragBlurOverlay.bottomAnchor.constraint(equalTo: contentContainer.bottomAnchor),
+
+            collectionView.topAnchor.constraint(equalTo: contentContainer.topAnchor),
+            collectionView.leadingAnchor.constraint(equalTo: contentContainer.leadingAnchor),
+            collectionView.trailingAnchor.constraint(equalTo: contentContainer.trailingAnchor),
+            collectionView.bottomAnchor.constraint(equalTo: contentContainer.bottomAnchor),
 
             emptyHintLabel.centerXAnchor.constraint(equalTo: collectionView.centerXAnchor),
             emptyHintLabel.centerYAnchor.constraint(equalTo: collectionView.centerYAnchor)
@@ -188,22 +141,11 @@ final class FinderWindowViewController: UIViewController,
     @objc private func reloadItems() {
         items = DeskFileManager.shared.items(in: currentDirectoryURL)
         let isTrash = (currentDirectoryURL == DeskFileManager.shared.trashURL)
-        titleLabel.text = isTrash ? "废纸篓" : (currentDirectoryURL == DeskFileManager.shared.desktopURL ? "桌面 (Finder)" : currentDirectoryURL.lastPathComponent)
+        windowTitleLabel.text = isTrash ? "废纸篓" : (currentDirectoryURL == DeskFileManager.shared.desktopURL ? "桌面 (Finder)" : currentDirectoryURL.lastPathComponent)
         backButton.isHidden = directoryStack.isEmpty
         emptyTrashButton.isHidden = !isTrash || items.isEmpty
         emptyHintLabel.isHidden = !items.isEmpty
         collectionView.reloadData()
-    }
-
-    @objc private func didTapBackdrop(_ gesture: UITapGestureRecognizer) {
-        let loc = gesture.location(in: view)
-        if !windowCard.frame.contains(loc) {
-            dismiss(animated: true)
-        }
-    }
-
-    @objc private func didTapClose() {
-        dismiss(animated: true)
     }
 
     @objc private func didTapBack() {
@@ -238,7 +180,8 @@ final class FinderWindowViewController: UIViewController,
             let name = alert.textFields?.first?.text ?? "未命名笔记"
             if let url = DeskFileManager.shared.createNote(named: name, in: self.currentDirectoryURL) {
                 let editor = QuickNoteEditorViewController(fileURL: url)
-                editor.modalPresentationStyle = .formSheet
+                editor.modalPresentationStyle = .overFullScreen
+                editor.modalTransitionStyle = .crossDissolve
                 self.present(editor, animated: true)
             }
         })
@@ -254,7 +197,8 @@ final class FinderWindowViewController: UIViewController,
             let name = alert.textFields?.first?.text ?? "手写笔记本"
             if let url = DeskFileManager.shared.createBlankPDFNotebook(named: name, pageCount: 5, ruled: true, in: self.currentDirectoryURL) {
                 let reader = PDFNoteReaderViewController(fileURL: url)
-                reader.modalPresentationStyle = .fullScreen
+                reader.modalPresentationStyle = .overFullScreen
+                reader.modalTransitionStyle = .crossDissolve
                 self.present(reader, animated: true)
             }
         })
@@ -307,7 +251,7 @@ final class FinderWindowViewController: UIViewController,
         let cell = collectionView.cellForItem(at: indexPath)
         return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { [weak self] _ in
             guard let self = self else { return nil }
-            var actions: [UIAction] = []
+            var actions: [UIMenuElement] = []
 
             if !item.isDirectory {
                 actions.append(UIAction(title: "用第三方 App 打开…", image: UIImage(systemName: "arrow.up.forward.app")) { _ in
@@ -350,7 +294,7 @@ final class FinderWindowViewController: UIViewController,
         present(alert, animated: true)
     }
 
-    // MARK: - Drag & Drop into Subfolders
+    // MARK: - Enhanced Drag & Drop (Clear Preview, Open Folder Morph, File+File Merge)
     func collectionView(_ collectionView: UICollectionView, itemsForBeginning session: UIDragSession, at indexPath: IndexPath) -> [UIDragItem] {
         let item = items[indexPath.item]
         let provider = NSItemProvider(object: item.url.path as NSString)
@@ -359,22 +303,70 @@ final class FinderWindowViewController: UIViewController,
         return [dragItem]
     }
 
-    func collectionView(_ collectionView: UICollectionView, dropSessionDidUpdate session: UIDropSession, withDestinationIndexPath destinationIndexPath: IndexPath?) -> UICollectionViewDropProposal {
-        if let dest = destinationIndexPath, dest.item < items.count, items[dest.item].isDirectory {
-            return UICollectionViewDropProposal(operation: .move, intent: .insertIntoDestinationIndexPath)
+    func collectionView(_ collectionView: UICollectionView, dragPreviewParametersForItemAt indexPath: IndexPath) -> UIDragPreviewParameters? {
+        let params = UIDragPreviewParameters()
+        params.backgroundColor = .clear
+        if let cell = collectionView.cellForItem(at: indexPath) as? DesktopIconCell {
+            params.visiblePath = UIBezierPath(roundedRect: cell.iconBoundsInCell.insetBy(dx: -4, dy: -4), cornerRadius: 14)
         }
-        return UICollectionViewDropProposal(operation: .cancel)
+        return params
+    }
+
+    func collectionView(_ collectionView: UICollectionView, dragSessionWillBegin session: UIDragSession) {
+        UIView.animate(withDuration: 0.2) {
+            self.dragBlurOverlay.alpha = 0.28
+        }
+    }
+
+    func collectionView(_ collectionView: UICollectionView, dragSessionDidEnd session: UIDragSession) {
+        clearHoverStates()
+        UIView.animate(withDuration: 0.2) {
+            self.dragBlurOverlay.alpha = 0
+        }
+    }
+
+    func collectionView(_ collectionView: UICollectionView, dropSessionDidUpdate session: UIDropSession, withDestinationIndexPath destinationIndexPath: IndexPath?) -> UICollectionViewDropProposal {
+        clearHoverStates()
+        guard let dest = destinationIndexPath, dest.item < items.count else {
+            return UICollectionViewDropProposal(operation: .cancel)
+        }
+        let target = items[dest.item]
+        if let dragged = session.items.first?.localObject as? DeskFileItem, dragged.url == target.url {
+            return UICollectionViewDropProposal(operation: .cancel)
+        }
+        if let cell = collectionView.cellForItem(at: dest) as? DesktopIconCell {
+            cell.setDropHoverStyle(target.isDirectory ? .openFolder : .mergeIntoNewFolder)
+        }
+        return UICollectionViewDropProposal(operation: .move, intent: .insertIntoDestinationIndexPath)
+    }
+
+    func collectionView(_ collectionView: UICollectionView, dropSessionDidExit session: UIDropSession) {
+        clearHoverStates()
     }
 
     func collectionView(_ collectionView: UICollectionView, performDropWith coordinator: UICollectionViewDropCoordinator) {
+        clearHoverStates()
         guard let dest = coordinator.destinationIndexPath, dest.item < items.count else { return }
-        let targetFolder = items[dest.item]
-        guard targetFolder.isDirectory else { return }
+        let target = items[dest.item]
 
         for dropItem in coordinator.items {
-            if let dragged = dropItem.dragItem.localObject as? DeskFileItem, dragged.url != targetFolder.url {
-                _ = DeskFileManager.shared.moveItem(at: dragged.url, toDirectory: targetFolder.url)
+            guard let dragged = dropItem.dragItem.localObject as? DeskFileItem, dragged.url != target.url else { continue }
+            if target.isDirectory {
+                _ = DeskFileManager.shared.moveItem(at: dragged.url, toDirectory: target.url)
+            } else {
+                _ = DeskFileManager.shared.mergeItemsIntoNewFolder(
+                    firstURL: target.url,
+                    secondURL: dragged.url,
+                    folderName: "新建文件夹",
+                    in: currentDirectoryURL
+                )
             }
+        }
+    }
+
+    private func clearHoverStates() {
+        for cell in collectionView.visibleCells {
+            (cell as? DesktopIconCell)?.setDropHoverStyle(.none)
         }
     }
 }

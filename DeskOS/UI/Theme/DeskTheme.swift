@@ -7,7 +7,7 @@ import UIKit
 
 enum DeskTheme {
     static let menuBarHeight: CGFloat = 30
-    static let dockHeight: CGFloat = 68
+    static let dockHeight: CGFloat = 78
     static let dockBottomMargin: CGFloat = 12
     static let cornerRadiusLarge: CGFloat = 18
     static let cornerRadiusMedium: CGFloat = 13
@@ -18,14 +18,18 @@ enum DeskTheme {
 
     static var panelBackground: UIColor {
         DeskSettings.shared.performanceMode
-            ? UIColor(red: 0.11, green: 0.13, blue: 0.17, alpha: 0.90)
-            : UIColor(red: 0.11, green: 0.13, blue: 0.17, alpha: 0.72)
+            ? UIColor(red: 0.11, green: 0.13, blue: 0.17, alpha: 0.86)
+            : UIColor(red: 0.11, green: 0.13, blue: 0.17, alpha: 0.68)
     }
 
     static var dockBackground: UIColor {
         DeskSettings.shared.performanceMode
-            ? UIColor(red: 0.12, green: 0.14, blue: 0.19, alpha: 0.84)
-            : UIColor(red: 0.12, green: 0.14, blue: 0.19, alpha: 0.62)
+            ? UIColor(red: 0.14, green: 0.17, blue: 0.24, alpha: 0.44)
+            : UIColor(red: 0.14, green: 0.17, blue: 0.24, alpha: 0.30)
+    }
+
+    static var dockBorderColor: UIColor {
+        UIColor(white: 1.0, alpha: 0.26)
     }
 
     static var menuBarBackground: UIColor {

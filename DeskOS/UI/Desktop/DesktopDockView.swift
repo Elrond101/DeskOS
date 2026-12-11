@@ -13,6 +13,7 @@ protocol DesktopDockDelegate: AnyObject {
     func dockDidTapTrash()
     func dockDidRequestEmptyTrash()
     func dockDidTapApp(bundleID: String)
+    func dockDidRequestCustomizeApps()
 }
 
 final class DesktopDockView: UIView {
@@ -31,53 +32,74 @@ final class DesktopDockView: UIView {
     }
 
     private func setupUI() {
-        DeskTheme.styleGlassSurface(self, cornerRadius: 22, background: DeskTheme.dockBackground)
+        applyDockGlassStyle()
 
         stackView.axis = .horizontal
         stackView.alignment = .center
-        stackView.spacing = 10
+        stackView.spacing = 12
         stackView.translatesAutoresizingMaskIntoConstraints = false
         addSubview(stackView)
 
         NSLayoutConstraint.activate([
-            stackView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 14),
-            stackView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -14),
-            stackView.topAnchor.constraint(equalTo: topAnchor, constant: 8),
-            stackView.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8)
+            stackView.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 16),
+            stackView.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -16),
+            stackView.topAnchor.constraint(equalTo: topAnchor, constant: 9),
+            stackView.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -9)
         ])
+
+        let dockLongPress = UILongPressGestureRecognizer(target: self, action: #selector(handleDockLongPress(_:)))
+        addGestureRecognizer(dockLongPress)
+    }
+
+    private func applyDockGlassStyle() {
+        backgroundColor = DeskTheme.dockBackground
+        layer.cornerRadius = 26
+        layer.cornerCurve = .continuous
+        layer.borderWidth = 1.0
+        layer.borderColor = DeskTheme.dockBorderColor.cgColor
+    }
+
+    @objc private func handleDockLongPress(_ gesture: UILongPressGestureRecognizer) {
+        if gesture.state == .began {
+            delegate?.dockDidRequestCustomizeApps()
+        }
     }
 
     func rebuildItems() {
-        DeskTheme.styleGlassSurface(self, cornerRadius: 22, background: DeskTheme.dockBackground)
+        applyDockGlassStyle()
         stackView.arrangedSubviews.forEach {
             stackView.removeArrangedSubview($0)
             $0.removeFromSuperview()
         }
 
-        let iconSize: CGFloat = 48
+        let iconSize: CGFloat = 56
 
         // Core DeskOS System Dock Items
         stackView.addArrangedSubview(makeDockButton(
             image: DeskIconRenderer.shared.dockIcon(.finder, size: iconSize),
-            accessibilityTitle: "访达"
+            accessibilityTitle: "访达",
+            iconSize: iconSize
         ) { [weak self] in self?.delegate?.dockDidTapFinder() })
 
         stackView.addArrangedSubview(makeDockButton(
             image: DeskIconRenderer.shared.dockIcon(.launchpad, size: iconSize),
-            accessibilityTitle: "启动台"
+            accessibilityTitle: "启动台",
+            iconSize: iconSize
         ) { [weak self] in self?.delegate?.dockDidTapLaunchpad() })
 
         stackView.addArrangedSubview(makeDockButton(
             image: DeskIconRenderer.shared.dockIcon(.notes, size: iconSize),
-            accessibilityTitle: "新建笔记"
+            accessibilityTitle: "新建笔记",
+            iconSize: iconSize
         ) { [weak self] in self?.delegate?.dockDidTapQuickNote() })
 
         stackView.addArrangedSubview(makeDockButton(
             image: DeskIconRenderer.shared.dockIcon(.settings, size: iconSize),
-            accessibilityTitle: "设置"
+            accessibilityTitle: "设置",
+            iconSize: iconSize
         ) { [weak self] in self?.delegate?.dockDidTapSettings() })
 
-        // Pinned Installed iPad Apps
+        // Pinned Installed iPad Apps (up to 10 customizable apps)
         let pinnedIDs = DeskSettings.shared.pinnedDockBundleIDs
         let validApps = pinnedIDs.compactMap { id -> (String, UIImage)? in
             guard let img = PrivateAppBridge.icon(forBundleID: id) else { return nil }
@@ -86,10 +108,14 @@ final class DesktopDockView: UIView {
 
         if !validApps.isEmpty {
             stackView.addArrangedSubview(makeDivider())
-            for (bundleID, img) in validApps.prefix(7) {
-                let btn = makeDockButton(image: img, accessibilityTitle: bundleID, roundCorners: true) { [weak self] in
+            for (bundleID, img) in validApps.prefix(10) {
+                let btn = makeDockButton(image: img, accessibilityTitle: bundleID, iconSize: iconSize, roundCorners: true) { [weak self] in
                     self?.delegate?.dockDidTapApp(bundleID: bundleID)
                 }
+                btn.showsMenuAsPrimaryAction = false
+                let removeMenu = UIContextMenuInteraction(delegate: DockAppContextDelegate.shared)
+                btn.accessibilityIdentifier = bundleID
+                btn.addInteraction(removeMenu)
                 stackView.addArrangedSubview(btn)
             }
         }
@@ -99,7 +125,8 @@ final class DesktopDockView: UIView {
         let isTrashEmpty = DeskFileManager.shared.trashItemCount() == 0
         let trashBtn = makeDockButton(
             image: DeskIconRenderer.shared.dockIcon(.trash(isEmpty: isTrashEmpty), size: iconSize),
-            accessibilityTitle: "废纸篓"
+            accessibilityTitle: "废纸篓",
+            iconSize: iconSize
         ) { [weak self] in
             self?.delegate?.dockDidTapTrash()
         }
@@ -116,11 +143,11 @@ final class DesktopDockView: UIView {
 
     private func makeDivider() -> UIView {
         let div = UIView()
-        div.backgroundColor = UIColor(white: 1.0, alpha: 0.22)
+        div.backgroundColor = UIColor(white: 1.0, alpha: 0.28)
         div.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
             div.widthAnchor.constraint(equalToConstant: 1),
-            div.heightAnchor.constraint(equalToConstant: 36)
+            div.heightAnchor.constraint(equalToConstant: 42)
         ])
         return div
     }
@@ -128,6 +155,7 @@ final class DesktopDockView: UIView {
     private func makeDockButton(
         image: UIImage,
         accessibilityTitle: String,
+        iconSize: CGFloat,
         roundCorners: Bool = false,
         action: @escaping () -> Void
     ) -> UIButton {
@@ -137,16 +165,32 @@ final class DesktopDockView: UIView {
         btn.accessibilityLabel = accessibilityTitle
         btn.translatesAutoresizingMaskIntoConstraints = false
         if roundCorners {
-            btn.layer.cornerRadius = 11
+            btn.layer.cornerRadius = 13
             btn.layer.cornerCurve = .continuous
             btn.clipsToBounds = true
         }
         NSLayoutConstraint.activate([
-            btn.widthAnchor.constraint(equalToConstant: 48),
-            btn.heightAnchor.constraint(equalToConstant: 48)
+            btn.widthAnchor.constraint(equalToConstant: iconSize),
+            btn.heightAnchor.constraint(equalToConstant: iconSize)
         ])
         btn.onTap = action
         return btn
+    }
+}
+
+private final class DockAppContextDelegate: NSObject, UIContextMenuInteractionDelegate {
+    static let shared = DockAppContextDelegate()
+
+    func contextMenuInteraction(_ interaction: UIContextMenuInteraction, configurationForMenuAtLocation location: CGPoint) -> UIContextMenuConfiguration? {
+        guard let bundleID = interaction.view?.accessibilityIdentifier else { return nil }
+        return UIContextMenuConfiguration(identifier: nil, previewProvider: nil) { _ in
+            let remove = UIAction(title: "从任务栏移除", image: UIImage(systemName: "minus.circle"), attributes: .destructive) { _ in
+                var list = DeskSettings.shared.pinnedDockBundleIDs
+                list.removeAll { $0 == bundleID }
+                DeskSettings.shared.pinnedDockBundleIDs = list
+            }
+            return UIMenu(title: "", children: [remove])
+        }
     }
 }
 
@@ -166,7 +210,7 @@ private final class DockActionButton: UIButton {
 
     @objc private func touchDown() {
         UIView.animate(withDuration: 0.12) {
-            self.transform = CGAffineTransform(scaleX: 0.88, y: 0.88)
+            self.transform = CGAffineTransform(scaleX: 0.90, y: 0.90)
         }
     }
 

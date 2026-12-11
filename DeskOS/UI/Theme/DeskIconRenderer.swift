@@ -169,6 +169,28 @@ final class DeskIconRenderer {
         return img
     }
 
+    /// Half-open macOS folder icon displayed when dragging a file over a folder
+    func openFolderIcon(size: CGFloat = 64) -> UIImage {
+        let key = "open_folder_\(Int(size))" as NSString
+        if let cached = DeskMemoryOptimizer.shared.iconCache.object(forKey: key) {
+            return cached
+        }
+        let img = drawOpenMacFolderIcon(size: size)
+        DeskMemoryOptimizer.shared.iconCache.setObject(img, forKey: key, cost: Int(size * size * 4))
+        return img
+    }
+
+    /// Independent macOS glass merge-folder icon displayed when dragging one file over another file
+    func mergeFolderIcon(size: CGFloat = 64) -> UIImage {
+        let key = "merge_folder_\(Int(size))" as NSString
+        if let cached = DeskMemoryOptimizer.shared.iconCache.object(forKey: key) {
+            return cached
+        }
+        let img = drawMergeFolderIcon(size: size)
+        DeskMemoryOptimizer.shared.iconCache.setObject(img, forKey: key, cost: Int(size * size * 4))
+        return img
+    }
+
     // MARK: - CoreGraphics Vector Drawings
 
     private enum DocGlyphType {
@@ -235,6 +257,140 @@ final class DeskIconRenderer {
             UIColor(white: 1.0, alpha: 0.35).setFill()
             UIRectFillUsingBlendMode(CGRect(x: frontRect.minX, y: frontRect.minY, width: frontRect.width, height: 1.5), .normal)
             cg.restoreGState()
+        }
+    }
+
+    /// Half-open macOS folder with visible inner paper sheets & tilted front flap
+    private func drawOpenMacFolderIcon(size: CGFloat) -> UIImage {
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: size, height: size))
+        return renderer.image { ctx in
+            let cg = ctx.cgContext
+            let w = size
+            let h = size
+            let left = w * 0.06
+            let right = w * 0.94
+            let top = h * 0.13
+            let tabRight = w * 0.44
+            let tabSlope = w * 0.51
+            let bodyTop = h * 0.22
+            let bottom = h * 0.88
+            let r = w * 0.08
+
+            // Back wall of folder
+            let backPath = UIBezierPath()
+            backPath.move(to: CGPoint(x: left + r, y: top))
+            backPath.addLine(to: CGPoint(x: tabRight, y: top))
+            backPath.addLine(to: CGPoint(x: tabSlope, y: bodyTop))
+            backPath.addLine(to: CGPoint(x: right - r, y: bodyTop))
+            backPath.addQuadCurve(to: CGPoint(x: right, y: bodyTop + r), controlPoint: CGPoint(x: right, y: bodyTop))
+            backPath.addLine(to: CGPoint(x: right, y: bottom - r))
+            backPath.addQuadCurve(to: CGPoint(x: right - r, y: bottom), controlPoint: CGPoint(x: right, y: bottom))
+            backPath.addLine(to: CGPoint(x: left + r, y: bottom))
+            backPath.addQuadCurve(to: CGPoint(x: left, y: bottom - r), controlPoint: CGPoint(x: left, y: bottom))
+            backPath.addLine(to: CGPoint(x: left, y: top + r))
+            backPath.addQuadCurve(to: CGPoint(x: left + r, y: top), controlPoint: CGPoint(x: left, y: top))
+            backPath.close()
+
+            cg.saveGState()
+            backPath.addClip()
+            if let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: [
+                UIColor(red: 0.24, green: 0.62, blue: 0.94, alpha: 1).cgColor,
+                UIColor(red: 0.13, green: 0.46, blue: 0.82, alpha: 1).cgColor
+            ] as CFArray, locations: [0, 1]) {
+                cg.drawLinearGradient(grad, start: CGPoint(x: 0, y: top), end: CGPoint(x: 0, y: bottom), options: [])
+            }
+            cg.restoreGState()
+
+            // Peeking white document sheets inside the open folder
+            let sheet1 = CGRect(x: w * 0.16, y: h * 0.26, width: w * 0.68, height: h * 0.34)
+            UIColor(white: 0.96, alpha: 0.95).setFill()
+            UIBezierPath(roundedRect: sheet1, cornerRadius: w * 0.05).fill()
+
+            let sheet2 = CGRect(x: w * 0.21, y: h * 0.31, width: w * 0.58, height: h * 0.30)
+            UIColor(white: 1.0, alpha: 0.98).setFill()
+            UIBezierPath(roundedRect: sheet2, cornerRadius: w * 0.05).fill()
+
+            // Tilted/opened front trapezoid flap
+            let flapPath = UIBezierPath()
+            let flapTop = h * 0.40
+            let skew = w * 0.06
+            flapPath.move(to: CGPoint(x: left - skew + r, y: flapTop))
+            flapPath.addLine(to: CGPoint(x: right + skew - r, y: flapTop))
+            flapPath.addQuadCurve(to: CGPoint(x: right + skew, y: flapTop + r), controlPoint: CGPoint(x: right + skew, y: flapTop))
+            flapPath.addLine(to: CGPoint(x: right, y: bottom - r))
+            flapPath.addQuadCurve(to: CGPoint(x: right - r, y: bottom), controlPoint: CGPoint(x: right, y: bottom))
+            flapPath.addLine(to: CGPoint(x: left + r, y: bottom))
+            flapPath.addQuadCurve(to: CGPoint(x: left, y: bottom - r), controlPoint: CGPoint(x: left, y: bottom))
+            flapPath.addLine(to: CGPoint(x: left - skew, y: flapTop + r))
+            flapPath.addQuadCurve(to: CGPoint(x: left - skew + r, y: flapTop), controlPoint: CGPoint(x: left - skew, y: flapTop))
+            flapPath.close()
+
+            cg.saveGState()
+            flapPath.addClip()
+            if let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: [
+                UIColor(red: 0.52, green: 0.87, blue: 1.0, alpha: 1).cgColor,
+                UIColor(red: 0.22, green: 0.65, blue: 0.98, alpha: 1).cgColor
+            ] as CFArray, locations: [0, 1]) {
+                cg.drawLinearGradient(grad, start: CGPoint(x: 0, y: flapTop), end: CGPoint(x: 0, y: bottom), options: [])
+            }
+            UIColor(white: 1.0, alpha: 0.5).setFill()
+            UIRectFillUsingBlendMode(CGRect(x: 0, y: flapTop, width: w, height: 2.0), .normal)
+            cg.restoreGState()
+        }
+    }
+
+    /// Independently designed glass "Merge into New Folder" icon when dragging one file over another
+    private func drawMergeFolderIcon(size: CGFloat) -> UIImage {
+        let renderer = UIGraphicsImageRenderer(size: CGSize(width: size, height: size))
+        return renderer.image { ctx in
+            let cg = ctx.cgContext
+            let w = size
+            let h = size
+            let container = CGRect(x: w * 0.06, y: h * 0.08, width: w * 0.88, height: h * 0.84)
+            let path = UIBezierPath(roundedRect: container, cornerRadius: w * 0.22)
+
+            // Frosted macOS glass capsule base
+            cg.saveGState()
+            path.addClip()
+            if let grad = CGGradient(colorsSpace: CGColorSpaceCreateDeviceRGB(), colors: [
+                UIColor(red: 0.34, green: 0.68, blue: 0.98, alpha: 0.52).cgColor,
+                UIColor(red: 0.18, green: 0.42, blue: 0.78, alpha: 0.62).cgColor
+            ] as CFArray, locations: [0, 1]) {
+                cg.drawLinearGradient(grad, start: CGPoint(x: 0, y: container.minY), end: CGPoint(x: 0, y: container.maxY), options: [])
+            }
+            cg.restoreGState()
+
+            UIColor(white: 1.0, alpha: 0.55).setStroke()
+            path.lineWidth = 1.6
+            path.stroke()
+
+            // Two mini stacked document tiles representing merging two files
+            let leftTile = CGRect(x: w * 0.20, y: h * 0.24, width: w * 0.30, height: h * 0.38)
+            UIColor(white: 0.95, alpha: 0.92).setFill()
+            UIBezierPath(roundedRect: leftTile, cornerRadius: w * 0.06).fill()
+
+            let rightTile = CGRect(x: w * 0.46, y: h * 0.30, width: w * 0.30, height: h * 0.38)
+            UIColor(white: 1.0, alpha: 0.98).setFill()
+            UIBezierPath(roundedRect: rightTile, cornerRadius: w * 0.06).fill()
+
+            // Crisp green/blue '+' badge at bottom-right indicating new folder creation
+            let badgeD = w * 0.32
+            let badgeRect = CGRect(x: w * 0.62, y: h * 0.60, width: badgeD, height: badgeD)
+            UIColor(red: 0.22, green: 0.78, blue: 0.48, alpha: 1.0).setFill()
+            UIBezierPath(ovalIn: badgeRect).fill()
+
+            let plus = UIBezierPath()
+            plus.lineWidth = max(2.0, w * 0.045)
+            plus.lineCapStyle = .round
+            UIColor.white.setStroke()
+            let cx = badgeRect.midX
+            let cy = badgeRect.midY
+            let arm = badgeD * 0.26
+            plus.move(to: CGPoint(x: cx - arm, y: cy))
+            plus.addLine(to: CGPoint(x: cx + arm, y: cy))
+            plus.move(to: CGPoint(x: cx, y: cy - arm))
+            plus.addLine(to: CGPoint(x: cx, y: cy + arm))
+            plus.stroke()
         }
     }
 

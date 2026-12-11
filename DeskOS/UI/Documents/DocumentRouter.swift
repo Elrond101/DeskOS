@@ -41,12 +41,13 @@ final class DocumentRouter: NSObject, QLPreviewControllerDataSource, UIDocumentI
             switch item.kind {
             case .pdf:
                 let reader = PDFNoteReaderViewController(fileURL: item.url)
-                reader.modalPresentationStyle = .fullScreen
+                reader.modalPresentationStyle = .overFullScreen
+                reader.modalTransitionStyle = .crossDissolve
                 presenter.present(reader, animated: true)
             case .note:
                 let editor = QuickNoteEditorViewController(fileURL: item.url)
-                editor.modalPresentationStyle = .formSheet
-                editor.preferredContentSize = CGSize(width: 760, height: 600)
+                editor.modalPresentationStyle = .overFullScreen
+                editor.modalTransitionStyle = .crossDissolve
                 presenter.present(editor, animated: true)
             default:
                 presentQuickLook(url: item.url, from: presenter)

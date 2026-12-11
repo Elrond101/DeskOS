@@ -212,6 +212,10 @@ final class DeskFileManager {
 
     @discardableResult
     func createAppShortcut(bundleID: String, displayName: String, in directory: URL) -> URL? {
+        // Avoid duplicating an existing shortcut for the same bundleID in the same directory
+        if existingAppShortcutURL(bundleID: bundleID, in: directory) != nil {
+            return existingAppShortcutURL(bundleID: bundleID, in: directory)
+        }
         let safeName = displayName.replacingOccurrences(of: "/", with: "-")
         let target = uniqueURL(for: directory.appendingPathComponent("\(safeName).deskapp"))
         let payload = AppShortcutPayload(bundleIdentifier: bundleID, displayName: displayName)
@@ -223,6 +227,39 @@ final class DeskFileManager {
         } catch {
             return nil
         }
+    }
+
+    func existingAppShortcutURL(bundleID: String, in directory: URL) -> URL? {
+        for item in items(in: directory) where item.kind == .appShortcut && item.appBundleID == bundleID {
+            return item.url
+        }
+        return nil
+    }
+
+    func desktopAppShortcutBundleIDs() -> Set<String> {
+        var set = Set<String>()
+        for item in items(in: desktopURL) where item.kind == .appShortcut {
+            if let id = item.appBundleID {
+                set.insert(id)
+            }
+        }
+        return set
+    }
+
+    func removeAppShortcut(bundleID: String, in directory: URL) {
+        if let url = existingAppShortcutURL(bundleID: bundleID, in: directory) {
+            try? fm.removeItem(at: url)
+            notifyChange()
+        }
+    }
+
+    @discardableResult
+    func mergeItemsIntoNewFolder(firstURL: URL, secondURL: URL, folderName: String = "新建文件夹", in directory: URL) -> URL? {
+        guard firstURL != secondURL else { return nil }
+        guard let newFolder = createFolder(named: folderName, in: directory) else { return nil }
+        _ = moveItem(at: firstURL, toDirectory: newFolder)
+        _ = moveItem(at: secondURL, toDirectory: newFolder)
+        return newFolder
     }
 
     @discardableResult

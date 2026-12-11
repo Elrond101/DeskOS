@@ -2,16 +2,14 @@
 //  QuickNoteEditorViewController.swift
 //  DeskOS
 //
-//  Clean, ultra-fast Markdown & plain-text note editor.
+//  Clean Markdown & plain-text note editor inside a macOS floating/maximizable/shrinkable window.
 //
 
 import UIKit
 
-final class QuickNoteEditorViewController: UIViewController, UITextViewDelegate {
+final class QuickNoteEditorViewController: DeskFloatingWindowViewController, UITextViewDelegate {
 
     private let fileURL: URL
-    private let topBar = UIView()
-    private let titleLabel = UILabel()
     private let wordCountLabel = UILabel()
     private let textView = UITextView()
 
@@ -26,28 +24,12 @@ final class QuickNoteEditorViewController: UIViewController, UITextViewDelegate 
 
     override func viewDidLoad() {
         super.viewDidLoad()
-        view.backgroundColor = DeskTheme.windowBodyBackground
-        setupUI()
+        windowTitleLabel.text = fileURL.lastPathComponent
+        setupEditorUI()
         loadContent()
     }
 
-    private func setupUI() {
-        topBar.backgroundColor = DeskTheme.windowChromeBackground
-        topBar.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(topBar)
-
-        let closeBtn = UIButton(type: .system)
-        closeBtn.setTitle("完成", for: .normal)
-        closeBtn.titleLabel?.font = .systemFont(ofSize: 15, weight: .semibold)
-        closeBtn.setTitleColor(DeskTheme.accentColor, for: .normal)
-        closeBtn.addTarget(self, action: #selector(didTapClose), for: .touchUpInside)
-        closeBtn.translatesAutoresizingMaskIntoConstraints = false
-
-        titleLabel.text = fileURL.lastPathComponent
-        titleLabel.font = .systemFont(ofSize: 15, weight: .semibold)
-        titleLabel.textColor = DeskTheme.primaryText
-        titleLabel.translatesAutoresizingMaskIntoConstraints = false
-
+    private func setupEditorUI() {
         wordCountLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .regular)
         wordCountLabel.textColor = DeskTheme.secondaryText
         wordCountLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -58,48 +40,34 @@ final class QuickNoteEditorViewController: UIViewController, UITextViewDelegate 
         shareBtn.addTarget(self, action: #selector(didTapOpenExternal), for: .touchUpInside)
         shareBtn.translatesAutoresizingMaskIntoConstraints = false
 
-        topBar.addSubview(closeBtn)
-        topBar.addSubview(titleLabel)
-        topBar.addSubview(wordCountLabel)
-        topBar.addSubview(shareBtn)
+        titleBar.addSubview(wordCountLabel)
+        titleBar.addSubview(shareBtn)
 
         textView.backgroundColor = .clear
         textView.font = .systemFont(ofSize: 16)
         textView.textColor = DeskTheme.primaryText
-        textView.textContainerInset = UIEdgeInsets(top: 20, left: 24, bottom: 24, right: 24)
+        textView.textContainerInset = UIEdgeInsets(top: 18, left: 22, bottom: 22, right: 22)
         textView.keyboardAppearance = .dark
         textView.delegate = self
         textView.translatesAutoresizingMaskIntoConstraints = false
-        view.addSubview(textView)
+        contentContainer.addSubview(textView)
 
         NSLayoutConstraint.activate([
-            topBar.topAnchor.constraint(equalTo: view.topAnchor),
-            topBar.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            topBar.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            topBar.heightAnchor.constraint(equalToConstant: 46),
+            shareBtn.trailingAnchor.constraint(equalTo: titleBar.trailingAnchor, constant: -16),
+            shareBtn.centerYAnchor.constraint(equalTo: titleBar.centerYAnchor),
 
-            closeBtn.leadingAnchor.constraint(equalTo: topBar.leadingAnchor, constant: 16),
-            closeBtn.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
+            wordCountLabel.trailingAnchor.constraint(equalTo: shareBtn.leadingAnchor, constant: -12),
+            wordCountLabel.centerYAnchor.constraint(equalTo: titleBar.centerYAnchor),
 
-            titleLabel.centerXAnchor.constraint(equalTo: topBar.centerXAnchor),
-            titleLabel.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
-
-            shareBtn.trailingAnchor.constraint(equalTo: topBar.trailingAnchor, constant: -16),
-            shareBtn.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
-
-            wordCountLabel.trailingAnchor.constraint(equalTo: shareBtn.leadingAnchor, constant: -14),
-            wordCountLabel.centerYAnchor.constraint(equalTo: topBar.centerYAnchor),
-
-            textView.topAnchor.constraint(equalTo: topBar.bottomAnchor),
-            textView.leadingAnchor.constraint(equalTo: view.leadingAnchor),
-            textView.trailingAnchor.constraint(equalTo: view.trailingAnchor),
-            textView.bottomAnchor.constraint(equalTo: view.bottomAnchor)
+            textView.topAnchor.constraint(equalTo: contentContainer.topAnchor),
+            textView.leadingAnchor.constraint(equalTo: contentContainer.leadingAnchor),
+            textView.trailingAnchor.constraint(equalTo: contentContainer.trailingAnchor),
+            textView.bottomAnchor.constraint(equalTo: contentContainer.bottomAnchor)
         ])
     }
 
     private func loadContent() {
-        let content = (try? String(contentsOf: fileURL, encoding: .utf8)) ?? ""
-        textView.text = content
+        textView.text = (try? String(contentsOf: fileURL, encoding: .utf8)) ?? ""
         updateWordCount()
     }
 
@@ -118,11 +86,11 @@ final class QuickNoteEditorViewController: UIViewController, UITextViewDelegate 
 
     @objc private func didTapOpenExternal() {
         saveContent()
-        DocumentRouter.shared.presentOpenInExternalApp(url: fileURL, from: self, sourceView: topBar)
+        DocumentRouter.shared.presentOpenInExternalApp(url: fileURL, from: self, sourceView: titleBar)
     }
 
-    @objc private func didTapClose() {
+    override func didTapCloseWindow() {
         saveContent()
-        dismiss(animated: true)
+        super.didTapCloseWindow()
     }
 }
