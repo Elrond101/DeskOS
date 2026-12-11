@@ -131,65 +131,103 @@ static NSString *const kDeskOSTweakPrefsFallbackPath = @"/var/mobile/Library/Pre
         }
     }
 
-    // Guaranteed unsandboxed filesystem scan fallback for TrollStore / Jailbreak iOS 15.8
-    if (result.count == 0) {
-        NSFileManager *fm = [NSFileManager defaultManager];
-        NSMutableArray<NSDictionary *> *scanTargets = [NSMutableArray array];
+    // Always supplement with unsandboxed filesystem scan so BOTH third-party and iPad system apps appear reliably
+    NSFileManager *fm = [NSFileManager defaultManager];
+    NSMutableArray<NSDictionary *> *scanTargets = [NSMutableArray array];
 
-        // 1) User & TrollStore apps under /var/containers/Bundle/Application/<UUID>/*.app
-        NSString *userAppsRoot = @"/var/containers/Bundle/Application";
-        NSArray<NSString *> *uuids = [fm contentsOfDirectoryAtPath:userAppsRoot error:nil];
-        for (NSString *uuid in uuids) {
-            NSString *uuidDir = [userAppsRoot stringByAppendingPathComponent:uuid];
-            NSArray<NSString *> *sub = [fm contentsOfDirectoryAtPath:uuidDir error:nil];
-            for (NSString *entry in sub) {
-                if ([entry hasSuffix:@".app"]) {
-                    [scanTargets addObject:@{ @"path": [uuidDir stringByAppendingPathComponent:entry], @"isSystem": @NO }];
-                }
+    // 1) User & TrollStore apps under /var/containers/Bundle/Application/<UUID>/*.app
+    NSString *userAppsRoot = @"/var/containers/Bundle/Application";
+    NSArray<NSString *> *uuids = [fm contentsOfDirectoryAtPath:userAppsRoot error:nil];
+    for (NSString *uuid in uuids) {
+        NSString *uuidDir = [userAppsRoot stringByAppendingPathComponent:uuid];
+        NSArray<NSString *> *sub = [fm contentsOfDirectoryAtPath:uuidDir error:nil];
+        for (NSString *entry in sub) {
+            if ([entry hasSuffix:@".app"]) {
+                [scanTargets addObject:@{ @"path": [uuidDir stringByAppendingPathComponent:entry], @"isSystem": @NO }];
             }
         }
+    }
 
-        // 2) System & Jailbreak apps under /Applications and /var/jb/Applications
-        for (NSString *sysRoot in @[@"/Applications", @"/var/jb/Applications"]) {
-            NSArray<NSString *> *entries = [fm contentsOfDirectoryAtPath:sysRoot error:nil];
-            for (NSString *entry in entries) {
-                if ([entry hasSuffix:@".app"]) {
-                    [scanTargets addObject:@{ @"path": [sysRoot stringByAppendingPathComponent:entry], @"isSystem": @([sysRoot isEqualToString:@"/Applications"]) }];
-                }
+    // 2) System & Jailbreak apps under /Applications and /var/jb/Applications
+    for (NSString *sysRoot in @[@"/Applications", @"/var/jb/Applications"]) {
+        NSArray<NSString *> *entries = [fm contentsOfDirectoryAtPath:sysRoot error:nil];
+        for (NSString *entry in entries) {
+            if ([entry hasSuffix:@".app"]) {
+                [scanTargets addObject:@{ @"path": [sysRoot stringByAppendingPathComponent:entry], @"isSystem": @([sysRoot isEqualToString:@"/Applications"]) }];
             }
         }
+    }
 
-        for (NSDictionary *target in scanTargets) {
-            NSString *appPath = target[@"path"];
-            NSString *plistPath = [appPath stringByAppendingPathComponent:@"Info.plist"];
-            NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:plistPath];
-            NSString *bundleID = info[@"CFBundleIdentifier"];
-            if (bundleID.length == 0 || [bundleID isEqualToString:selfBundleID] || [seenBundleIDs containsObject:bundleID]) {
-                continue;
+    NSDictionary<NSString *, NSString *> *knownSystemNames = @{
+        @"com.apple.mobilesafari": @"Safari 浏览器",
+        @"com.apple.Preferences": @"设置",
+        @"com.apple.mobilenotes": @"备忘录",
+        @"com.apple.DocumentsApp": @"文件",
+        @"com.apple.mobileslideshow": @"照片",
+        @"com.apple.camera": @"相机",
+        @"com.apple.mobilecal": @"日历",
+        @"com.apple.reminders": @"提醒事项",
+        @"com.apple.mobiletimer": @"时钟",
+        @"com.apple.AppStore": @"App Store",
+        @"com.apple.iBooks": @"图书",
+        @"com.apple.Maps": @"地图",
+        @"com.apple.Music": @"音乐",
+        @"com.apple.mobilemail": @"邮件",
+        @"com.apple.MobileSMS": @"信息",
+        @"com.apple.facetime": @"FaceTime 通话",
+        @"com.apple.shortcuts": @"快捷指令",
+        @"com.apple.podcasts": @"播客",
+        @"com.apple.VoiceMemos": @"语音备忘录",
+        @"com.apple.PhotoBooth": @"Photo Booth",
+        @"com.apple.MobileAddressBook": @"通讯录",
+        @"com.apple.tv": @"视频 / TV"
+    };
+
+    for (NSDictionary *target in scanTargets) {
+        NSString *appPath = target[@"path"];
+        NSString *plistPath = [appPath stringByAppendingPathComponent:@"Info.plist"];
+        NSDictionary *info = [NSDictionary dictionaryWithContentsOfFile:plistPath];
+        NSString *bundleID = info[@"CFBundleIdentifier"];
+        if (bundleID.length == 0 || [bundleID isEqualToString:selfBundleID] || [seenBundleIDs containsObject:bundleID]) {
+            continue;
+        }
+        BOOL shouldSkip = NO;
+        for (NSString *prefix in hiddenPrefixes) {
+            if ([bundleID hasPrefix:prefix]) {
+                shouldSkip = YES;
+                break;
             }
-            BOOL shouldSkip = NO;
-            for (NSString *prefix in hiddenPrefixes) {
-                if ([bundleID hasPrefix:prefix]) {
-                    shouldSkip = YES;
+        }
+        if (shouldSkip) continue;
+
+        NSArray *tags = info[@"SBAppTags"];
+        if ([tags isKindOfClass:[NSArray class]] && [tags containsObject:@"hidden"]) continue;
+
+        NSString *name = knownSystemNames[bundleID];
+        if (name.length == 0) {
+            for (NSString *lproj in @[@"zh_CN.lproj", @"zh-Hans.lproj", @"zh_Hans.lproj"]) {
+                NSString *stringsPath = [[appPath stringByAppendingPathComponent:lproj] stringByAppendingPathComponent:@"InfoPlist.strings"];
+                NSDictionary *loc = [NSDictionary dictionaryWithContentsOfFile:stringsPath];
+                if (loc[@"CFBundleDisplayName"]) {
+                    name = loc[@"CFBundleDisplayName"];
+                    break;
+                }
+                if (loc[@"CFBundleName"]) {
+                    name = loc[@"CFBundleName"];
                     break;
                 }
             }
-            if (shouldSkip) continue;
-
-            NSArray *tags = info[@"SBAppTags"];
-            if ([tags isKindOfClass:[NSArray class]] && [tags containsObject:@"hidden"]) continue;
-
-            NSString *name = info[@"CFBundleDisplayName"];
-            if (name.length == 0) name = info[@"CFBundleName"];
-            if (name.length == 0) name = [[appPath lastPathComponent] stringByDeletingPathExtension];
-
-            [seenBundleIDs addObject:bundleID];
-            DeskInstalledApp *item = [[DeskInstalledApp alloc] init];
-            item.bundleIdentifier = bundleID;
-            item.displayName = name;
-            item.isSystemApp = [target[@"isSystem"] boolValue];
-            [result addObject:item];
         }
+        if (name.length == 0) name = info[@"CFBundleDisplayName"];
+        if (name.length == 0) name = info[@"CFBundleName"];
+        if (name.length == 0) name = [[appPath lastPathComponent] stringByDeletingPathExtension];
+
+        [seenBundleIDs addObject:bundleID];
+        DeskInstalledApp *item = [[DeskInstalledApp alloc] init];
+        item.bundleIdentifier = bundleID;
+        item.displayName = name;
+        item.isSystemApp = [target[@"isSystem"] boolValue];
+        [result addObject:item];
     }
 
     [result sortUsingComparator:^NSComparisonResult(DeskInstalledApp *a, DeskInstalledApp *b) {
@@ -291,6 +329,16 @@ static NSString *const kDeskOSTweakPrefsFallbackPath = @"/var/mobile/Library/Pre
     static int switcherToken = 0;
     if (switcherToken != 0) return;
     notify_register_dispatch("com.deskos.launcher.toggleMinimizedSwitcher", &switcherToken, dispatch_get_main_queue(), ^(int token) {
+        if (handler) {
+            handler();
+        }
+    });
+}
+
++ (void)registerSingleHomeMinimizeAllObserver:(void (^)(void))handler {
+    static int minimizeToken = 0;
+    if (minimizeToken != 0) return;
+    notify_register_dispatch("com.deskos.launcher.minimizeAllWindows", &minimizeToken, dispatch_get_main_queue(), ^(int token) {
         if (handler) {
             handler();
         }

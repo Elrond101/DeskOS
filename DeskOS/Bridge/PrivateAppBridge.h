@@ -49,6 +49,9 @@ NS_ASSUME_NONNULL_BEGIN
 /// Registers Darwin notification listener for double-click Home button from DeskOSLauncher tweak.
 + (void)registerDoubleHomeSwitcherObserver:(void (^)(void))handler;
 
+/// Registers Darwin notification listener for single-click Home button (minimize all open windows).
++ (void)registerSingleHomeMinimizeAllObserver:(void (^)(void))handler;
+
 @end
 
 NS_ASSUME_NONNULL_END

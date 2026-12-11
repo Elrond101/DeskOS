@@ -2,10 +2,13 @@
 //  Tweak.xm
 //  DeskOSLauncher (Dopamine Rootless / iOS 15.8)
 //
-//  Lightweight SpringBoard hook for iOS 15.8:
-//  - Auto-launches DeskOS (com.deskos.ipad) on boot/respring AND right after unlocking Lock Screen.
-//  - Single-press Home returns directly to DeskOS from any app or stock Home Screen.
-//  - Double-press Home opens DeskOS Minimized Windows Switcher (even from external apps).
+//  Ultra-safe, zero-boot-overhead SpringBoard Home button hook:
+//  - NO boot or lockscreen hooks (prevents passcode/boot lag on A8X).
+//  - Single-press Home:
+//      * Inside DeskOS: minimizes all open DeskOS windows to reveal the DeskOS Desktop.
+//      * Inside other apps: returns directly to DeskOS.
+//  - Double-press Home:
+//      * Opens DeskOS iOS-style Minimized Windows Switcher.
 //  - Respects "返回原版 iPad 桌面" escape notification so user is never locked out.
 //
 
@@ -31,7 +34,6 @@ static NSString *const kPrefsPath = @"/var/jb/var/mobile/Library/Preferences/com
 
 static BOOL gEnabled = YES;
 static BOOL gTemporarilyYielded = NO;
-static BOOL gDidLaunchAfterUnlock = NO;
 
 static void reloadPreferences(void) {
     NSDictionary *prefs = [NSDictionary dictionaryWithContentsOfFile:kPrefsPath];
@@ -68,55 +70,21 @@ static void launchDeskOSIfNeeded(void) {
     });
 }
 
-%hook SpringBoard
-
-- (void)applicationDidFinishLaunching:(id)application {
-    %orig;
-    reloadPreferences();
-    gTemporarilyYielded = NO;
-    gDidLaunchAfterUnlock = NO;
-
-    // Attempt auto-launch after SpringBoard finishes booting (for devices without passcode)
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(2.2 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        launchDeskOSIfNeeded();
-    });
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(4.5 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        if (![currentFrontmostBundleID() isEqualToString:kDeskOSBundleID]) {
-            launchDeskOSIfNeeded();
-        }
-    });
-}
-
-%end
-
-%hook SBCoverSheetPresentationManager
-
-- (void)setCoverSheetPresented:(BOOL)presented animated:(BOOL)animated withCompletion:(id)completion {
-    %orig;
-    // Right after unlocking the Lock Screen on boot/respring, launch DeskOS automatically
-    if (!presented && !gDidLaunchAfterUnlock && gEnabled && !gTemporarilyYielded) {
-        gDidLaunchAfterUnlock = YES;
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.35 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            if (![currentFrontmostBundleID() isEqualToString:kDeskOSBundleID]) {
-                launchDeskOSIfNeeded();
-            }
-        });
-    }
-}
-
-%end
-
 %hook SBHomeHardwareButtonActions
 
 - (void)performSinglePressUpActions {
     if (gEnabled && !gTemporarilyYielded) {
         NSString *frontID = currentFrontmostBundleID();
-        if (![frontID isEqualToString:kDeskOSBundleID]) {
+        if ([frontID isEqualToString:kDeskOSBundleID]) {
+            // Minimize all open DeskOS windows and reveal DeskOS desktop
+            notify_post("com.deskos.launcher.minimizeAllWindows");
+            return;
+        }
+        // Only intercept when returning from another app (not while locked on SpringBoard)
+        if (frontID.length > 0) {
             launchDeskOSIfNeeded();
             return;
         }
-        // Already inside DeskOS -> stay in DeskOS instead of dropping to stock SpringBoard
-        return;
     }
     %orig;
 }
@@ -128,12 +96,13 @@ static void launchDeskOSIfNeeded(void) {
             notify_post("com.deskos.launcher.toggleMinimizedSwitcher");
             return;
         }
-        // If inside an external app (e.g. Safari), return to DeskOS and show DeskOS Minimized Switcher
-        launchDeskOSIfNeeded();
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.30 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            notify_post("com.deskos.launcher.toggleMinimizedSwitcher");
-        });
-        return;
+        if (frontID.length > 0) {
+            launchDeskOSIfNeeded();
+            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.30 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+                notify_post("com.deskos.launcher.toggleMinimizedSwitcher");
+            });
+            return;
+        }
     }
     %orig;
 }

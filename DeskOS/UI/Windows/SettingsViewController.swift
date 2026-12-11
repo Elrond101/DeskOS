@@ -149,7 +149,7 @@ final class SettingsViewController: UITableViewController, PHPickerViewControlle
         case .jailbreakAndMemory:
             switch indexPath.row {
             case 0:
-                cell.textLabel?.text = "开机/按 Home 键自动取代原桌面"
+                cell.textLabel?.text = "Home 键接管（单击最小化 / 双击多任务）"
                 let sw = UISwitch()
                 sw.isOn = PrivateAppBridge.isSpringBoardReplacementEnabled()
                 sw.addTarget(self, action: #selector(springBoardSwitchChanged(_:)), for: .valueChanged)

@@ -79,6 +79,13 @@ final class DesktopViewController: UIViewController,
         PrivateAppBridge.registerDoubleHomeSwitcherObserver { [weak self] in
             self?.menuBarDidRequestMinimizedSwitcher()
         }
+        PrivateAppBridge.registerSingleHomeMinimizeAllObserver { [weak self] in
+            guard let self = self else { return }
+            if self.presentedViewController != nil {
+                self.dismiss(animated: true)
+            }
+            DeskWindowManager.shared.minimizeAllOpenWindows()
+        }
     }
 
     @objc private func minimizedWindowsChanged() {

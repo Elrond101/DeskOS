@@ -105,6 +105,13 @@ final class DeskWindowManager {
         }
     }
 
+    func minimizeAllOpenWindows() {
+        let visibleWindows = openWindows.filter { !$0.view.isHidden }
+        for win in visibleWindows {
+            minimizeWindow(win)
+        }
+    }
+
     func restoreMinimizedWindow(_ windowVC: DeskFloatingWindowViewController) {
         minimizedEntries.removeAll { $0.window === windowVC }
         windowVC.view.isHidden = false

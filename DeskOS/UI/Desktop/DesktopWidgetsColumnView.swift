@@ -294,14 +294,44 @@ private final class DraggableWidgetCard: UIView {
             let newY = min(max(12, dragStartOrigin.y + t.y), maxY)
             center = CGPoint(x: newX + bounds.width / 2, y: newY + bounds.height / 2)
         case .ended, .cancelled:
-            UIView.animate(withDuration: 0.16) {
+            let snapped = snapToGrid(origin: frame.origin, in: container.bounds, widgetSize: bounds.size)
+            UIView.animate(withDuration: 0.24, delay: 0, usingSpringWithDamping: 0.80, initialSpringVelocity: 0.4, options: .curveEaseOut) {
                 self.transform = .identity
                 self.alpha = 1.0
+                self.frame.origin = snapped
             } completion: { _ in
-                DeskSettings.shared.saveWidgetOrigin(self.frame.origin, for: self.widgetKey)
+                DeskSettings.shared.saveWidgetOrigin(snapped, for: self.widgetKey)
             }
         default:
             break
         }
+    }
+
+    /// Snaps widget cleanly onto a 3-column x uniform-row desktop grid
+    private func snapToGrid(origin: CGPoint, in bounds: CGRect, widgetSize: CGSize) -> CGPoint {
+        let marginX: CGFloat = 22
+        let marginTop: CGFloat = 18
+        let rowStep: CGFloat = 118
+
+        let colCandidates: [CGFloat] = [
+            marginX,
+            max(marginX, (bounds.width - widgetSize.width) / 2),
+            max(marginX, bounds.width - widgetSize.width - marginX)
+        ]
+
+        var bestX = colCandidates[0]
+        var minDistX = CGFloat.greatestFiniteMagnitude
+        for cx in colCandidates {
+            let d = abs(origin.x - cx)
+            if d < minDistX {
+                minDistX = d
+                bestX = cx
+            }
+        }
+
+        let maxY = max(marginTop, bounds.height - widgetSize.height - 14)
+        let rowIndex = max(0, round((origin.y - marginTop) / rowStep))
+        let bestY = min(marginTop + rowIndex * rowStep, maxY)
+        return CGPoint(x: bestX, y: bestY)
     }
 }
