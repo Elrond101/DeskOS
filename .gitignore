@@ -1,0 +1,9 @@
+build/
+dist/
+*.xcodeproj/
+*.xcworkspace/
+.DS_Store
+DerivedData/
+Tweak/DeskOSLauncher/.theos/
+Tweak/DeskOSLauncher/packages/
+GEMINI.md

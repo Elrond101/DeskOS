@@ -1,0 +1,94 @@
+name: Build DeskOS IPA & Rootless Tweak
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  build-ipa:
+    name: Build DeskOS.ipa (TrollStore / iOS 15.8)
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install XcodeGen and ldid
+        run: |
+          brew install xcodegen ldid
+
+      - name: Generate Xcode project
+        run: |
+          xcodegen generate
+
+      - name: Build DeskOS.app (Release, arm64, iphoneos)
+        run: |
+          xcodebuild \
+            -project DeskOS.xcodeproj \
+            -scheme DeskOS \
+            -configuration Release \
+            -sdk iphoneos \
+            -arch arm64 \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            AD_HOC_CODE_SIGNING_ALLOWED=YES \
+            build
+
+      - name: Sign with TrollStore entitlements & Package IPA
+        run: |
+          APP_PATH="build/Build/Products/Release-iphoneos/DeskOS.app"
+          if [ ! -d "$APP_PATH" ]; then
+            echo "Error: DeskOS.app not found at $APP_PATH"
+            exit 1
+          fi
+
+          # Strip any partial signature and apply full TrollStore unsandboxed entitlements
+          rm -rf "$APP_PATH/_CodeSignature"
+          ldid -SDeskOS/Resources/DeskOS.entitlements "$APP_PATH/DeskOS"
+
+          mkdir -p dist/Payload
+          cp -r "$APP_PATH" dist/Payload/
+          cd dist
+          zip -qry DeskOS.ipa Payload
+          cp DeskOS.ipa DeskOS.tipa
+          ls -lh DeskOS.ipa DeskOS.tipa
+
+      - name: Upload DeskOS IPA & TIPA Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: DeskOS-IPA-TrollStore
+          path: |
+            dist/DeskOS.ipa
+            dist/DeskOS.tipa
+
+  build-tweak:
+    name: Build DeskOSLauncher Rootless DEB (Dopamine)
+    runs-on: macos-15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install Theos & Dependencies
+        run: |
+          brew install ldid xz dpkg
+          git clone --recursive --depth 1 https://github.com/theos/theos.git "$HOME/theos"
+          curl -sSL https://github.com/theos/sdks/archive/master.tar.gz | tar -xz -C /tmp
+          cp -r /tmp/sdks-master/iPhoneOS15.5.sdk "$HOME/theos/sdks/" || cp -r /tmp/sdks-master/iPhoneOS16.5.sdk "$HOME/theos/sdks/"
+
+      - name: Compile Rootless SpringBoard Tweak
+        env:
+          THEOS: ${{ runner.home }}/theos
+        run: |
+          cd Tweak/DeskOSLauncher
+          make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless
+          ls -lh packages/
+
+      - name: Upload DeskOSLauncher Rootless DEB
+        uses: actions/upload-artifact@v4
+        with:
+          name: DeskOSLauncher-Rootless-DEB
+          path: Tweak/DeskOSLauncher/packages/*.deb

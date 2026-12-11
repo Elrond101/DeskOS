@@ -1,0 +1,64 @@
+name: DeskOS
+options:
+  bundleIdPrefix: com.deskos
+  deploymentTarget:
+    iOS: "15.0"
+  xcodeVersion: "15.4"
+  generateEmptyDirectories: true
+
+settings:
+  base:
+    MARKETING_VERSION: "1.0.0"
+    CURRENT_PROJECT_VERSION: "1"
+    TARGETED_DEVICE_FAMILY: "2"
+    SUPPORTS_MACCATALYST: NO
+    SWIFT_VERSION: "5.9"
+    IPHONEOS_DEPLOYMENT_TARGET: "15.0"
+    ENABLE_BITCODE: NO
+    CODE_SIGNING_ALLOWED: NO
+    CODE_SIGNING_REQUIRED: NO
+    CODE_SIGN_IDENTITY: ""
+    DEVELOPMENT_TEAM: ""
+    SWIFT_OPTIMIZATION_LEVEL: "-O"
+    GCC_OPTIMIZATION_LEVEL: "s"
+    DEAD_CODE_STRIPPING: YES
+    SWIFT_COMPILATION_MODE: wholemodule
+    CLANG_ENABLE_MODULES: YES
+
+targets:
+  DeskOS:
+    type: application
+    platform: iOS
+    deploymentTarget: "15.0"
+    sources:
+      - path: DeskOS
+        excludes:
+          - "**/*.md"
+    info:
+      path: DeskOS/Resources/Info.plist
+    entitlements:
+      path: DeskOS/Resources/DeskOS.entitlements
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.deskos.ipad
+        PRODUCT_NAME: DeskOS
+        INFOPLIST_FILE: DeskOS/Resources/Info.plist
+        CODE_SIGN_ENTITLEMENTS: DeskOS/Resources/DeskOS.entitlements
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        LD_RUNPATH_SEARCH_PATHS:
+          - "$(inherited)"
+          - "@executable_path/Frameworks"
+        SWIFT_OBJC_BRIDGING_HEADER: DeskOS/Bridge/DeskOS-Bridging-Header.h
+        OTHER_LDFLAGS:
+          - "-ObjC"
+    dependencies:
+      - sdk: UIKit.framework
+      - sdk: Foundation.framework
+      - sdk: PDFKit.framework
+      - sdk: PencilKit.framework
+      - sdk: QuickLook.framework
+      - sdk: UniformTypeIdentifiers.framework
+      - sdk: QuartzCore.framework
+      - sdk: CoreGraphics.framework
+      - sdk: PhotosUI.framework
+      - sdk: MobileCoreServices.framework
