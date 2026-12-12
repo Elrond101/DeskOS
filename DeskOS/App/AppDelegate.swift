@@ -30,8 +30,9 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
     }
 
     func applicationDidBecomeActive(_ application: UIApplication) {
-        // Reactivate DeskOSLauncher Home button hooks every time the user enters DeskOS
+        // Reactivate DeskOSLauncher Home button hooks & sync any files saved via WeChat -> Files/DeskOS
         PrivateAppBridge.notifyDeskOSBecameActive()
+        desktopVC?.reloadDesktop()
     }
 
     func application(

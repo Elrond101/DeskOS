@@ -42,6 +42,11 @@
 - (NSString *)bundleIdentifier;
 @end
 
+@interface SBCoverSheetPresentationManager : NSObject
++ (instancetype)sharedInstance;
+- (BOOL)isPresented;
+@end
+
 static NSString *const kDeskOSBundleID = @"com.deskos.ipad";
 static NSString *const kPrefsPath = @"/var/jb/var/mobile/Library/Preferences/com.deskos.launcher.plist";
 
@@ -95,6 +100,17 @@ static void launchDeskOSIfNeeded(void) {
     launchAppByBundleID(kDeskOSBundleID);
 }
 
+static BOOL isLockScreenPresented(void) {
+    Class csClass = NSClassFromString(@"SBCoverSheetPresentationManager");
+    if (csClass && [csClass respondsToSelector:@selector(sharedInstance)]) {
+        id mgr = [csClass sharedInstance];
+        if ([mgr respondsToSelector:@selector(isPresented)]) {
+            return [mgr isPresented];
+        }
+    }
+    return NO;
+}
+
 static NSString *deskOSDocumentsDir(void) {
     Class proxyClass = NSClassFromString(@"LSApplicationProxy");
     if (proxyClass && [proxyClass respondsToSelector:@selector(applicationProxyForIdentifier:)]) {
@@ -102,11 +118,11 @@ static NSString *deskOSDocumentsDir(void) {
         if (deskProxy && [deskProxy respondsToSelector:@selector(dataContainerURL)]) {
             NSString *container = deskProxy.dataContainerURL.path;
             if (container.length > 0) {
-                return [container stringByAppendingPathComponent:@"Documents/DeskOS"];
+                return [container stringByAppendingPathComponent:@"Documents/.DeskOSMeta"];
             }
         }
     }
-    return @"/var/mobile/Documents/DeskOS";
+    return @"/var/mobile/Documents/.DeskOSMeta";
 }
 
 static void collectIconStateBundleIDs(id node, NSMutableOrderedSet<NSString *> *outIDs) {
@@ -219,34 +235,31 @@ static void exportHomeScreenAppsToDeskOS(void) {
 %hook SBHomeHardwareButtonActions
 
 - (void)performSinglePressUpActions {
-    if (gEnabled && !gTemporarilyYielded) {
+    if (gEnabled && !gTemporarilyYielded && !isLockScreenPresented()) {
         NSString *frontID = currentFrontmostBundleID();
         if ([frontID isEqualToString:kDeskOSBundleID]) {
             notify_post("com.deskos.launcher.minimizeAllWindows");
             return;
         }
-        if (frontID.length > 0) {
-            launchDeskOSIfNeeded();
-            return;
-        }
+        // Always return straight to DeskOS while unlocked (never drop to stock SpringBoard)
+        launchDeskOSIfNeeded();
+        return;
     }
     %orig;
 }
 
 - (void)performDoublePressDownActions {
-    if (gEnabled && !gTemporarilyYielded) {
+    if (gEnabled && !gTemporarilyYielded && !isLockScreenPresented()) {
         NSString *frontID = currentFrontmostBundleID();
         if ([frontID isEqualToString:kDeskOSBundleID]) {
             notify_post("com.deskos.launcher.toggleMinimizedSwitcher");
             return;
         }
-        if (frontID.length > 0) {
-            launchDeskOSIfNeeded();
-            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.30 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-                notify_post("com.deskos.launcher.toggleMinimizedSwitcher");
-            });
-            return;
-        }
+        launchDeskOSIfNeeded();
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.30 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
+            notify_post("com.deskos.launcher.toggleMinimizedSwitcher");
+        });
+        return;
     }
     %orig;
 }

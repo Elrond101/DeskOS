@@ -72,9 +72,11 @@ class DeskFloatingWindowViewController: UIViewController {
         view.layer.borderColor = UIColor(white: 1.0, alpha: 0.22).cgColor
         view.clipsToBounds = true
 
-        // Tap anywhere on window to focus / bring to front
+        // Tap anywhere on window to focus / bring to front (never delay touches for PencilKit drawing!)
         let focusTap = UITapGestureRecognizer(target: self, action: #selector(handleFocusTap))
         focusTap.cancelsTouchesInView = false
+        focusTap.delaysTouchesBegan = false
+        focusTap.delaysTouchesEnded = false
         view.addGestureRecognizer(focusTap)
 
         titleBar.backgroundColor = DeskTheme.windowChromeBackground
@@ -184,6 +186,11 @@ class DeskFloatingWindowViewController: UIViewController {
         DeskWindowManager.shared.closeWindow(self)
     }
 
+    func snapToSide(_ state: DeskWindowSizeState) {
+        windowState = state
+        applyWindowState(in: DeskWindowManager.shared.workspaceBounds, cascadeOffset: 0, animated: true)
+    }
+
     private func applyWindowState(in bounds: CGRect, cascadeOffset: CGFloat, animated: Bool) {
         let targetFrame: CGRect
         let cornerRadius: CGFloat
@@ -272,9 +279,11 @@ class DeskFloatingWindowViewController: UIViewController {
             if supportsSplitScreen && currentSnapSide == .left {
                 windowState = .splitLeft
                 applyWindowState(in: bounds, cascadeOffset: 0, animated: true)
+                DeskWindowManager.shared.presentSnapAssist(oppositeTo: .left, excluding: self)
             } else if supportsSplitScreen && currentSnapSide == .right {
                 windowState = .splitRight
                 applyWindowState(in: bounds, cascadeOffset: 0, animated: true)
+                DeskWindowManager.shared.presentSnapAssist(oppositeTo: .right, excluding: self)
             } else {
                 // Keep window title bar safely reachable on screen
                 let clampedX = min(max(-view.frame.width + 120, view.frame.origin.x), bounds.width - 120)

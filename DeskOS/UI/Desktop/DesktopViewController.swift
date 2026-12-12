@@ -15,7 +15,7 @@ import UniformTypeIdentifiers
 
 final class DesktopViewController: UIViewController,
                                    UICollectionViewDataSource,
-                                   UICollectionViewDelegateFlowLayout,
+                                   UICollectionViewDelegate,
                                    UICollectionViewDragDelegate,
                                    UICollectionViewDropDelegate,
                                    UIDocumentPickerDelegate,
@@ -29,17 +29,13 @@ final class DesktopViewController: UIViewController,
     private let widgetsLayer = DesktopWidgetsColumnView()
     private let windowsHostLayer = PassThroughWindowsLayer()
     private let dockView = DesktopDockView()
+    private let desktopGridLayout = DesktopGridLayout()
     private let desktopCollectionView: UICollectionView
 
     private var desktopItems: [DeskFileItem] = []
 
     init() {
-        let layout = UICollectionViewFlowLayout()
-        layout.scrollDirection = .vertical
-        layout.minimumInteritemSpacing = 12
-        layout.minimumLineSpacing = 14
-        layout.sectionInset = UIEdgeInsets(top: 18, left: 22, bottom: 20, right: 22)
-        self.desktopCollectionView = UICollectionView(frame: .zero, collectionViewLayout: layout)
+        self.desktopCollectionView = UICollectionView(frame: .zero, collectionViewLayout: desktopGridLayout)
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -148,7 +144,21 @@ final class DesktopViewController: UIViewController,
 
         // Draggable widgets overlay layer (empty areas pass touches through to desktop icons)
         widgetsLayer.translatesAutoresizingMaskIntoConstraints = false
+        widgetsLayer.onWidgetLayoutChanged = { [weak self] in
+            guard let self = self else { return }
+            UIView.animate(withDuration: 0.24) {
+                self.desktopGridLayout.invalidateLayout()
+                self.desktopCollectionView.layoutIfNeeded()
+            }
+        }
         view.addSubview(widgetsLayer)
+
+        desktopGridLayout.itemNamesProvider = { [weak self] in
+            self?.desktopItems.map { $0.name } ?? []
+        }
+        desktopGridLayout.blockedRectsProvider = { [weak self] in
+            self?.widgetsLayer.occupiedFrames() ?? []
+        }
 
         // Dock sits below windowsHostLayer so maximized windows cleanly cover the Dock,
         // while floating/shrunk windows leave the Dock visible and interactive underneath.
@@ -248,10 +258,6 @@ final class DesktopViewController: UIViewController,
         return cell
     }
 
-    func collectionView(_ collectionView: UICollectionView, layout collectionViewLayout: UICollectionViewLayout, sizeForItemAt indexPath: IndexPath) -> CGSize {
-        DeskSettings.shared.iconDensity.cellSize
-    }
-
     func collectionView(_ collectionView: UICollectionView, didSelectItemAt indexPath: IndexPath) {
         let item = desktopItems[indexPath.item]
         let cell = collectionView.cellForItem(at: indexPath)
@@ -349,9 +355,9 @@ final class DesktopViewController: UIViewController,
         clearDropHoverStates()
         let dragged = session.items.first?.localObject as? DeskFileItem
 
-        // Dragging a file out of a Finder folder onto empty Desktop space moves it directly onto the Desktop
+        // Allow dropping onto empty Desktop space (either moving a file out of a folder OR freely moving a desktop icon to a new grid slot!)
         guard let dest = destinationIndexPath, dest.item < desktopItems.count else {
-            if let dragged = dragged, dragged.url.deletingLastPathComponent() != DeskFileManager.shared.desktopURL {
+            if dragged != nil {
                 return UICollectionViewDropProposal(operation: .move, intent: .unspecified)
             }
             return UICollectionViewDropProposal(operation: .cancel)
@@ -389,11 +395,22 @@ final class DesktopViewController: UIViewController,
                 }
             }
         } else {
-            // Dropped onto empty desktop area from a Finder folder -> move to Desktop
+            let dropPoint = coordinator.session.location(in: desktopCollectionView)
             for dropItem in coordinator.items {
                 guard let dragged = dropItem.dragItem.localObject as? DeskFileItem else { continue }
                 if dragged.url.deletingLastPathComponent() != DeskFileManager.shared.desktopURL {
-                    _ = DeskFileManager.shared.moveItem(at: dragged.url, toDirectory: DeskFileManager.shared.desktopURL)
+                    // Moved out of a Finder folder onto the Desktop -> place at dropped grid slot
+                    if DeskFileManager.shared.moveItem(at: dragged.url, toDirectory: DeskFileManager.shared.desktopURL),
+                       let slot = desktopGridLayout.nearestFreeSlot(at: dropPoint, ignoring: dragged.name) {
+                        DeskSettings.shared.saveDesktopIconSlot(col: slot.col, row: slot.row, for: dragged.name)
+                    }
+                } else if let slot = desktopGridLayout.nearestFreeSlot(at: dropPoint, ignoring: dragged.name) {
+                    // Reposition existing Desktop icon onto the nearest grid-aligned, non-widget-colliding slot!
+                    DeskSettings.shared.saveDesktopIconSlot(col: slot.col, row: slot.row, for: dragged.name)
+                    UIView.animate(withDuration: 0.22) {
+                        self.desktopGridLayout.invalidateLayout()
+                        self.desktopCollectionView.layoutIfNeeded()
+                    }
                 }
             }
         }

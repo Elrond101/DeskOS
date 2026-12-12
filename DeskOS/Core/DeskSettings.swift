@@ -186,6 +186,21 @@ final class DeskSettings {
         notify()
     }
 
+    // MARK: - Desktop 2D Grid Slot Persistence
+    func savedDesktopIconSlot(for fileName: String) -> (col: Int, row: Int)? {
+        guard let map = defaults.dictionary(forKey: "desktopIconSlots") as? [String: String],
+              let val = map[fileName] else { return nil }
+        let parts = val.split(separator: ",")
+        guard parts.count == 2, let c = Int(parts[0]), let r = Int(parts[1]) else { return nil }
+        return (c, r)
+    }
+
+    func saveDesktopIconSlot(col: Int, row: Int, for fileName: String) {
+        var map = (defaults.dictionary(forKey: "desktopIconSlots") as? [String: String]) ?? [:]
+        map[fileName] = "\(col),\(row)"
+        defaults.set(map, forKey: "desktopIconSlots")
+    }
+
     // MARK: - Per-Format Default Open Handlers
     func defaultOpenMode(for kind: DeskFileKind) -> DocumentOpenMode {
         let key = "openMode.\(kind.rawValue)"

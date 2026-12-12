@@ -11,6 +11,8 @@ import UIKit
 
 final class DesktopWidgetsColumnView: UIView, UITextViewDelegate {
 
+    var onWidgetLayoutChanged: (() -> Void)?
+
     private let clockCard = DraggableWidgetCard(widgetKey: "clock")
     private let timeLabel = UILabel()
     private let dateLabel = UILabel()
@@ -46,8 +48,19 @@ final class DesktopWidgetsColumnView: UIView, UITextViewDelegate {
         setupClockWidget()
         setupSystemWidget()
         setupScratchpadWidget()
+        for card in [clockCard, sysCard, scratchCard] {
+            card.onDidSnapToGrid = { [weak self] in
+                self?.onWidgetLayoutChanged?()
+            }
+        }
         reloadVisibility()
         startUpdates()
+    }
+
+    func occupiedFrames() -> [CGRect] {
+        [clockCard, sysCard, scratchCard]
+            .filter { !$0.isHidden && $0.frame.width > 10 }
+            .map { $0.frame.insetBy(dx: -8, dy: -8) }
     }
 
     required init?(coder: NSCoder) {
@@ -92,6 +105,7 @@ final class DesktopWidgetsColumnView: UIView, UITextViewDelegate {
 
         if didInitialLayout {
             layoutWidgetsFromSavedOrDefault()
+            onWidgetLayoutChanged?()
         }
     }
 
@@ -262,6 +276,7 @@ final class DesktopWidgetsColumnView: UIView, UITextViewDelegate {
 
 private final class DraggableWidgetCard: UIView {
     let widgetKey: String
+    var onDidSnapToGrid: (() -> Void)?
     private var dragStartOrigin: CGPoint = .zero
 
     init(widgetKey: String) {
@@ -301,6 +316,7 @@ private final class DraggableWidgetCard: UIView {
                 self.frame.origin = snapped
             } completion: { _ in
                 DeskSettings.shared.saveWidgetOrigin(snapped, for: self.widgetKey)
+                self.onDidSnapToGrid?()
             }
         default:
             break

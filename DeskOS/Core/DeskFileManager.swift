@@ -2,6 +2,11 @@
 //  DeskFileManager.swift
 //  DeskOS
 //
+//  Maps the DeskOS Desktop directly to the App's Documents/ root directory,
+//  which iOS Files App exposes as "我的 iPad / DeskOS" (via UIFileSharingEnabled).
+//  Files saved from WeChat / QQ / Safari -> "储存到文件 -> 我的 iPad / DeskOS"
+//  automatically appear on the Desktop in their exact folder hierarchy!
+//
 
 import Foundation
 import UIKit
@@ -14,37 +19,53 @@ final class DeskFileManager {
     static let shared = DeskFileManager()
 
     private let fm = FileManager.default
+    private var directoryWatcher: DispatchSourceFileSystemObject?
+    private var watchedFD: Int32 = -1
 
-    var rootURL: URL {
-        let docs = fm.urls(for: .documentDirectory, in: .userDomainMask).first!
-        return docs.appendingPathComponent("DeskOS", isDirectory: true)
+    /// App Documents directory == "我的 iPad / DeskOS" in iOS Files App
+    var documentsRootURL: URL {
+        fm.urls(for: .documentDirectory, in: .userDomainMask).first!
     }
 
+    /// Hidden metadata root (.DeskOSMeta) so internal JSON/cache files stay invisible in iOS Files App & Desktop
+    var metaRootURL: URL {
+        documentsRootURL.appendingPathComponent(".DeskOSMeta", isDirectory: true)
+    }
+
+    /// Legacy alias kept for compatibility with internal stores (pdf progress, wallpaper, springboard_apps.json)
+    var rootURL: URL {
+        metaRootURL
+    }
+
+    /// Desktop IS directly mapped to "我的 iPad / DeskOS" (Documents/)!
     var desktopURL: URL {
-        rootURL.appendingPathComponent("Desktop", isDirectory: true)
+        documentsRootURL
     }
 
     var trashURL: URL {
-        rootURL.appendingPathComponent(".Trash", isDirectory: true)
+        documentsRootURL.appendingPathComponent(".Trash", isDirectory: true)
     }
 
-    var notesURL: URL {
-        rootURL.appendingPathComponent("Notes", isDirectory: true)
+    var annotationsURL: URL {
+        metaRootURL.appendingPathComponent("Annotations", isDirectory: true)
     }
 
     var customWallpaperURL: URL {
-        rootURL.appendingPathComponent("custom_wallpaper.jpg")
+        metaRootURL.appendingPathComponent("custom_wallpaper.jpg")
     }
 
     private init() {}
 
     func bootstrapDirectories() {
-        let dirs = [rootURL, desktopURL, trashURL, notesURL]
+        let dirs = [documentsRootURL, metaRootURL, trashURL, annotationsURL]
         for dir in dirs where !fm.fileExists(atPath: dir.path) {
             try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
         }
 
-        // Seed starter folders & welcome guide on first launch so desktop feels ready out of the box
+        migrateFromLegacyDesktopIfNeeded()
+        startDesktopDirectoryWatcher()
+
+        // Seed starter folders & welcome guide ONLY on a brand-new install
         let seededKey = "deskos.didSeedInitialDesktop.v1"
         if !UserDefaults.standard.bool(forKey: seededKey) {
             UserDefaults.standard.set(true, forKey: seededKey)
@@ -53,17 +74,74 @@ final class DeskFileManager {
             let welcomeNote = """
             # 欢迎使用 DeskOS (iPad Air 2 专享版)
 
-            DeskOS 专为 iPad Air 2 (iOS 15.8) 打造，极低内存占用、原生流畅体验。
-
-            ## 常用操作
-            - **新建文件夹 / 笔记 / PDF 笔记本**：长按桌面空白处，或点击左上角菜单栏「文件」。
-            - **导入任意格式文件**：点击菜单栏「导入文件」或 Finder 窗口右上角「+」，支持 PDF、PPT、Word、图片、压缩包等所有格式（自动创建本地副本）。
-            - **拖放整理**：长按并拖动桌面图标可直接放入文件夹。
-            - **切换默认打开方式**：在「设置 → 文档与笔记」中，可为 PDF / PPT / Word 分别切换内置批注、QuickLook 极速预览或外部 App（GoodNotes / Notability / WPS 等）。
-            - **返回原版桌面**：点击左上角 DeskOS 图标 →「返回原版桌面」。
+            DeskOS 桌面已直接映射为系统「文件」App 中的 **「我的 iPad / DeskOS」** 目录！
+            在微信、QQ、Safari 中点击「储存到文件 → 我的 iPad → DeskOS」，文件就会直接出现在桌面上。
             """
             _ = createNote(named: "使用指南.md", content: welcomeNote, in: desktopURL)
         }
+    }
+
+    /// Non-destructively migrates v1.0-v1.2 data from Documents/DeskOS/Desktop/ to Documents/ (我的 iPad/DeskOS)
+    private func migrateFromLegacyDesktopIfNeeded() {
+        let migratedKey = "deskos.didMigrateToDocumentsRoot.v130"
+        guard !UserDefaults.standard.bool(forKey: migratedKey) else { return }
+        UserDefaults.standard.set(true, forKey: migratedKey)
+
+        let legacyRoot = documentsRootURL.appendingPathComponent("DeskOS", isDirectory: true)
+        let legacyDesktop = legacyRoot.appendingPathComponent("Desktop", isDirectory: true)
+        let legacyTrash = legacyRoot.appendingPathComponent(".Trash", isDirectory: true)
+
+        if fm.fileExists(atPath: legacyDesktop.path) {
+            let oldItems = (try? fm.contentsOfDirectory(at: legacyDesktop, includingPropertiesForKeys: nil, options: [])) ?? []
+            for item in oldItems {
+                let dest = uniqueURL(for: desktopURL.appendingPathComponent(item.lastPathComponent))
+                try? fm.moveItem(at: item, to: dest)
+            }
+        }
+        if fm.fileExists(atPath: legacyTrash.path) {
+            let oldTrash = (try? fm.contentsOfDirectory(at: legacyTrash, includingPropertiesForKeys: nil, options: [])) ?? []
+            for item in oldTrash {
+                let dest = uniqueURL(for: trashURL.appendingPathComponent(item.lastPathComponent))
+                try? fm.moveItem(at: item, to: dest)
+            }
+        }
+        // Migrate metadata files (pdf progress, custom wallpaper, springboard_apps.json)
+        for metaFile in ["pdf_reading_progress.json", "custom_wallpaper.jpg", "springboard_apps.json"] {
+            let oldFile = legacyRoot.appendingPathComponent(metaFile)
+            let newFile = metaRootURL.appendingPathComponent(metaFile)
+            if fm.fileExists(atPath: oldFile.path) && !fm.fileExists(atPath: newFile.path) {
+                try? fm.moveItem(at: oldFile, to: newFile)
+            }
+        }
+        // Remove legacy DeskOS folder only if now empty
+        if fm.fileExists(atPath: legacyRoot.path) {
+            try? fm.removeItem(at: legacyDesktop)
+            try? fm.removeItem(at: legacyTrash)
+            let remaining = (try? fm.contentsOfDirectory(at: legacyRoot, includingPropertiesForKeys: nil)) ?? []
+            if remaining.isEmpty {
+                try? fm.removeItem(at: legacyRoot)
+            }
+        }
+    }
+
+    /// Watches Documents/ ("我的 iPad / DeskOS") so files saved from WeChat appear on the Desktop immediately
+    private func startDesktopDirectoryWatcher() {
+        guard directoryWatcher == nil else { return }
+        let fd = open(desktopURL.path, O_EVTONLY)
+        guard fd >= 0 else { return }
+        watchedFD = fd
+        let source = DispatchSource.makeFileSystemObjectSource(fileDescriptor: fd, eventMask: [.write, .rename, .delete], queue: .main)
+        source.setEventHandler { [weak self] in
+            self?.notifyChange()
+        }
+        source.setCancelHandler { [weak self] in
+            if let fd = self?.watchedFD, fd >= 0 {
+                close(fd)
+                self?.watchedFD = -1
+            }
+        }
+        source.resume()
+        directoryWatcher = source
     }
 
     func items(in directory: URL) -> [DeskFileItem] {
@@ -76,6 +154,9 @@ final class DeskFileManager {
         list.reserveCapacity(urls.count)
 
         for url in urls {
+            let name = url.lastPathComponent
+            if name.hasPrefix(".") || name == "Inbox" { continue }
+
             let values = try? url.resourceValues(forKeys: Set(keys))
             let isDir = values?.isDirectory ?? false
             let size = Int64(values?.fileSize ?? 0)
@@ -90,7 +171,7 @@ final class DeskFileManager {
 
             list.append(DeskFileItem(
                 url: url,
-                name: url.lastPathComponent,
+                name: name,
                 isDirectory: isDir,
                 kind: kind,
                 fileSize: size,
@@ -99,7 +180,6 @@ final class DeskFileManager {
             ))
         }
 
-        // Folders first, then alphabetical
         return list.sorted { a, b in
             if a.isDirectory != b.isDirectory {
                 return a.isDirectory
@@ -167,7 +247,6 @@ final class DeskFileManager {
         }
         let target = uniqueURL(for: directory.appendingPathComponent(finalName))
 
-        // Standard A4 portrait page (595 x 842 pt)
         let pageBounds = CGRect(x: 0, y: 0, width: 595, height: 842)
         let renderer = UIGraphicsPDFRenderer(bounds: pageBounds)
         let data = renderer.pdfData { ctx in
@@ -190,7 +269,6 @@ final class DeskFileManager {
                     path.stroke()
                 }
 
-                // Subtle page number footer
                 let footer = "\(page + 1)" as NSString
                 let attrs: [NSAttributedString.Key: Any] = [
                     .font: UIFont.systemFont(ofSize: 10),
@@ -212,9 +290,8 @@ final class DeskFileManager {
 
     @discardableResult
     func createAppShortcut(bundleID: String, displayName: String, in directory: URL) -> URL? {
-        // Avoid duplicating an existing shortcut for the same bundleID in the same directory
-        if existingAppShortcutURL(bundleID: bundleID, in: directory) != nil {
-            return existingAppShortcutURL(bundleID: bundleID, in: directory)
+        if let existing = existingAppShortcutURL(bundleID: bundleID, in: directory) {
+            return existing
         }
         let safeName = displayName.replacingOccurrences(of: "/", with: "-")
         let target = uniqueURL(for: directory.appendingPathComponent("\(safeName).deskapp"))
@@ -369,6 +446,7 @@ final class DeskFileManager {
         ) else { return [] }
 
         for case let url as URL in enumerator {
+            if url.lastPathComponent.hasPrefix(".") { continue }
             if url.lastPathComponent.lowercased().contains(q) {
                 let vals = try? url.resourceValues(forKeys: [.isDirectoryKey, .fileSizeKey, .contentModificationDateKey])
                 let isDir = vals?.isDirectory ?? false

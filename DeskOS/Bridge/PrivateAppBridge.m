@@ -89,7 +89,7 @@ static NSString *const kDeskOSTweakPrefsFallbackPath = @"/var/mobile/Library/Pre
 
 + (NSString *)deskOSDocumentsDir {
     NSURL *docs = [[NSFileManager defaultManager] URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].firstObject;
-    return [docs.path stringByAppendingPathComponent:@"DeskOS"];
+    return [docs.path stringByAppendingPathComponent:@".DeskOSMeta"];
 }
 
 + (NSArray<DeskInstalledApp *> *)installedApplications {
