@@ -17,9 +17,9 @@
     <key>CFBundlePackageType</key>
     <string>APPL</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.3.1</string>
+    <string>1.3.2</string>
     <key>CFBundleVersion</key>
-    <string>11</string>
+    <string>12</string>
     <key>LSRequiresIPhoneOS</key>
     <true/>
     <key>UIApplicationSupportsIndirectInputEvents</key>
@@ -46,8 +46,6 @@
     <true/>
     <key>LSSupportsOpeningDocumentsInPlace</key>
     <true/>
-    <key>UISupportsDocumentBrowser</key>
-    <false/>
     <key>NSPhotoLibraryUsageDescription</key>
     <string>DeskOS 需要访问相册以设置自定义桌面壁纸或导入图片文件。</string>
     <key>CFBundleURLTypes</key>

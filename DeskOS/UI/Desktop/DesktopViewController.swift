@@ -355,19 +355,21 @@ final class DesktopViewController: UIViewController,
         clearDropHoverStates()
         let dragged = session.items.first?.localObject as? DeskFileItem
 
-        // Allow dropping onto empty Desktop space (either moving a file out of a folder OR freely moving a desktop icon to a new grid slot!)
-        guard let dest = destinationIndexPath, dest.item < desktopItems.count else {
+        // Use EXACT hit-test under finger (never UIKit's nearest-cell destinationIndexPath!),
+        // so dragging an icon onto ANY empty grid cell on the desktop moves it freely to that grid slot!
+        let pt = session.location(in: collectionView)
+        guard let exactHit = collectionView.indexPathForItem(at: pt), exactHit.item < desktopItems.count else {
             if dragged != nil {
                 return UICollectionViewDropProposal(operation: .move, intent: .unspecified)
             }
             return UICollectionViewDropProposal(operation: .cancel)
         }
 
-        let target = desktopItems[dest.item]
+        let target = desktopItems[exactHit.item]
         if let dragged = dragged, dragged.url == target.url {
-            return UICollectionViewDropProposal(operation: .cancel)
+            return UICollectionViewDropProposal(operation: .move, intent: .unspecified)
         }
-        if let cell = collectionView.cellForItem(at: dest) as? DesktopIconCell {
+        if let cell = collectionView.cellForItem(at: exactHit) as? DesktopIconCell {
             cell.setDropHoverStyle(target.isDirectory ? .openFolder : .mergeIntoNewFolder)
         }
         return UICollectionViewDropProposal(operation: .move, intent: .insertIntoDestinationIndexPath)
@@ -379,10 +381,15 @@ final class DesktopViewController: UIViewController,
 
     func collectionView(_ collectionView: UICollectionView, performDropWith coordinator: UICollectionViewDropCoordinator) {
         clearDropHoverStates()
-        if let dest = coordinator.destinationIndexPath, dest.item < desktopItems.count {
-            let target = desktopItems[dest.item]
+        let dropPoint = coordinator.session.location(in: desktopCollectionView)
+        let exactHit = desktopCollectionView.indexPathForItem(at: dropPoint)
+
+        if let hit = exactHit, hit.item < desktopItems.count {
+            let target = desktopItems[hit.item]
+            var handledTargetInteraction = false
             for dropItem in coordinator.items {
                 guard let dragged = dropItem.dragItem.localObject as? DeskFileItem, dragged.url != target.url else { continue }
+                handledTargetInteraction = true
                 if target.isDirectory {
                     _ = DeskFileManager.shared.moveItem(at: dragged.url, toDirectory: target.url)
                 } else {
@@ -394,23 +401,22 @@ final class DesktopViewController: UIViewController,
                     )
                 }
             }
-        } else {
-            let dropPoint = coordinator.session.location(in: desktopCollectionView)
-            for dropItem in coordinator.items {
-                guard let dragged = dropItem.dragItem.localObject as? DeskFileItem else { continue }
-                if dragged.url.deletingLastPathComponent() != DeskFileManager.shared.desktopURL {
-                    // Moved out of a Finder folder onto the Desktop -> place at dropped grid slot
-                    if DeskFileManager.shared.moveItem(at: dragged.url, toDirectory: DeskFileManager.shared.desktopURL),
-                       let slot = desktopGridLayout.nearestFreeSlot(at: dropPoint, ignoring: dragged.name) {
-                        DeskSettings.shared.saveDesktopIconSlot(col: slot.col, row: slot.row, for: dragged.name)
-                    }
-                } else if let slot = desktopGridLayout.nearestFreeSlot(at: dropPoint, ignoring: dragged.name) {
-                    // Reposition existing Desktop icon onto the nearest grid-aligned, non-widget-colliding slot!
+            if handledTargetInteraction { return }
+        }
+
+        // Dropped on ANY empty grid cell -> snap smoothly into that exact (col, row) grid slot!
+        for dropItem in coordinator.items {
+            guard let dragged = dropItem.dragItem.localObject as? DeskFileItem else { continue }
+            if dragged.url.deletingLastPathComponent() != DeskFileManager.shared.desktopURL {
+                if DeskFileManager.shared.moveItem(at: dragged.url, toDirectory: DeskFileManager.shared.desktopURL),
+                   let slot = desktopGridLayout.nearestFreeSlot(at: dropPoint, ignoring: dragged.name) {
                     DeskSettings.shared.saveDesktopIconSlot(col: slot.col, row: slot.row, for: dragged.name)
-                    UIView.animate(withDuration: 0.22) {
-                        self.desktopGridLayout.invalidateLayout()
-                        self.desktopCollectionView.layoutIfNeeded()
-                    }
+                }
+            } else if let slot = desktopGridLayout.nearestFreeSlot(at: dropPoint, ignoring: dragged.name) {
+                DeskSettings.shared.saveDesktopIconSlot(col: slot.col, row: slot.row, for: dragged.name)
+                UIView.animate(withDuration: 0.20) {
+                    self.desktopGridLayout.invalidateLayout()
+                    self.desktopCollectionView.layoutIfNeeded()
                 }
             }
         }

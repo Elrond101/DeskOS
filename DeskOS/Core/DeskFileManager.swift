@@ -21,8 +21,9 @@ final class DeskFileManager {
     private let fm = FileManager.default
     private var directoryWatcher: DispatchSourceFileSystemObject?
     private var watchedFD: Int32 = -1
+    private var mappedExternalDesktopURL: URL?
 
-    /// App Documents directory == "我的 iPad / DeskOS" in iOS Files App
+    /// App Documents directory
     var documentsRootURL: URL {
         fm.urls(for: .documentDirectory, in: .userDomainMask).first!
     }
@@ -37,9 +38,13 @@ final class DeskFileManager {
         metaRootURL
     }
 
-    /// Desktop IS directly mapped to "我的 iPad / DeskOS" (Documents/)!
+    /// Desktop directory: uses user-bound "我的 iPad / DeskOS" folder if configured, otherwise Documents/
     var desktopURL: URL {
-        documentsRootURL
+        mappedExternalDesktopURL ?? documentsRootURL
+    }
+
+    var boundDesktopFolderName: String? {
+        mappedExternalDesktopURL?.lastPathComponent
     }
 
     var trashURL: URL {
@@ -63,6 +68,7 @@ final class DeskFileManager {
         }
 
         migrateFromLegacyDesktopIfNeeded()
+        restoreBoundExternalDesktopFolder()
         startDesktopDirectoryWatcher()
 
         // Seed starter folders & welcome guide ONLY on a brand-new install
@@ -124,7 +130,51 @@ final class DeskFileManager {
         }
     }
 
-    /// Watches Documents/ ("我的 iPad / DeskOS") so files saved from WeChat appear on the Desktop immediately
+    /// Binds a real folder from iOS Files ("我的 iPad / DeskOS" or iCloud) as the live DeskOS Desktop
+    @discardableResult
+    func bindExternalDesktopFolder(_ folderURL: URL) -> Bool {
+        let accessed = folderURL.startAccessingSecurityScopedResource()
+        guard let bookmark = try? folderURL.bookmarkData(options: [], includingResourceValuesForKeys: nil, relativeTo: nil) else {
+            if accessed { folderURL.stopAccessingSecurityScopedResource() }
+            return false
+        }
+        UserDefaults.standard.set(bookmark, forKey: "deskos.mappedDesktopBookmark")
+        if let prev = mappedExternalDesktopURL {
+            prev.stopAccessingSecurityScopedResource()
+        }
+        mappedExternalDesktopURL = folderURL
+        restartDesktopDirectoryWatcher()
+        notifyChange()
+        return true
+    }
+
+    func unbindExternalDesktopFolder() {
+        if let prev = mappedExternalDesktopURL {
+            prev.stopAccessingSecurityScopedResource()
+        }
+        mappedExternalDesktopURL = nil
+        UserDefaults.standard.removeObject(forKey: "deskos.mappedDesktopBookmark")
+        restartDesktopDirectoryWatcher()
+        notifyChange()
+    }
+
+    private func restoreBoundExternalDesktopFolder() {
+        guard let data = UserDefaults.standard.data(forKey: "deskos.mappedDesktopBookmark") else { return }
+        var isStale = false
+        if let url = try? URL(resolvingBookmarkData: data, options: [], relativeTo: nil, bookmarkDataIsStale: &isStale) {
+            if url.startAccessingSecurityScopedResource() {
+                mappedExternalDesktopURL = url
+            }
+        }
+    }
+
+    private func restartDesktopDirectoryWatcher() {
+        directoryWatcher?.cancel()
+        directoryWatcher = nil
+        startDesktopDirectoryWatcher()
+    }
+
+    /// Watches active desktopURL so files saved from WeChat appear on the Desktop immediately
     private func startDesktopDirectoryWatcher() {
         guard directoryWatcher == nil else { return }
         let fd = open(desktopURL.path, O_EVTONLY)

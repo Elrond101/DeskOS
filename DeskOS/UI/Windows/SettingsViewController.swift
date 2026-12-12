@@ -10,8 +10,9 @@
 
 import UIKit
 import PhotosUI
+import UniformTypeIdentifiers
 
-final class SettingsViewController: UITableViewController, PHPickerViewControllerDelegate {
+final class SettingsViewController: UITableViewController, PHPickerViewControllerDelegate, UIDocumentPickerDelegate {
 
     private enum Section: Int, CaseIterable {
         case appCustomization
@@ -69,7 +70,7 @@ final class SettingsViewController: UITableViewController, PHPickerViewControlle
 
     override func tableView(_ tableView: UITableView, numberOfRowsInSection section: Int) -> Int {
         switch Section(rawValue: section)! {
-        case .appCustomization: return 2
+        case .appCustomization: return 3
         case .defaultHandlers: return configurableKinds.count
         case .modularWidgets: return 4
         case .appearance: return 4
@@ -89,9 +90,17 @@ final class SettingsViewController: UITableViewController, PHPickerViewControlle
             if indexPath.row == 0 {
                 cell.textLabel?.text = "管理桌面显示的软件"
                 cell.detailTextLabel?.text = "\(DeskFileManager.shared.desktopAppShortcutBundleIDs().count) 个"
-            } else {
+            } else if indexPath.row == 1 {
                 cell.textLabel?.text = "管理底部任务栏 (Dock) 软件"
                 cell.detailTextLabel?.text = "\(s.pinnedDockBundleIDs.count) 个"
+            } else {
+                cell.textLabel?.text = "绑定「我的 iPad」桌面映射目录"
+                if let bound = DeskFileManager.shared.boundDesktopFolderName {
+                    cell.detailTextLabel?.text = "已映射: \(bound)"
+                    cell.detailTextLabel?.textColor = UIColor(red: 0.30, green: 0.82, blue: 0.52, alpha: 1)
+                } else {
+                    cell.detailTextLabel?.text = "点击选择文件夹…"
+                }
             }
             cell.accessoryType = .disclosureIndicator
 
@@ -173,9 +182,13 @@ final class SettingsViewController: UITableViewController, PHPickerViewControlle
 
         switch Section(rawValue: indexPath.section)! {
         case .appCustomization:
-            let mode: AppCustomizationViewController.Mode = (indexPath.row == 0) ? .desktop : .dock
-            let vc = AppCustomizationViewController(initialMode: mode)
-            navigationController?.pushViewController(vc, animated: true)
+            if indexPath.row == 2 {
+                presentDesktopFolderMappingOptions()
+            } else {
+                let mode: AppCustomizationViewController.Mode = (indexPath.row == 0) ? .desktop : .dock
+                let vc = AppCustomizationViewController(initialMode: mode)
+                navigationController?.pushViewController(vc, animated: true)
+            }
 
         case .defaultHandlers:
             let (kind, label) = configurableKinds[indexPath.row]
@@ -205,6 +218,38 @@ final class SettingsViewController: UITableViewController, PHPickerViewControlle
                 }
             }
         }
+    }
+
+    private func presentDesktopFolderMappingOptions() {
+        let sheet = UIAlertController(
+            title: "绑定「我的 iPad」桌面映射目录",
+            message: "选择系统「文件」App 中的任意文件夹（例如在「我的 iPad」里新建一个 DeskOS 文件夹）后，微信「储存到文件」直接保存到该目录即可实时同步到桌面。",
+            preferredStyle: .actionSheet
+        )
+        sheet.addAction(UIAlertAction(title: "选择 / 新建映射文件夹…", style: .default) { [weak self] _ in
+            let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.folder])
+            picker.delegate = self
+            picker.allowsMultipleSelection = false
+            self?.present(picker, animated: true)
+        })
+        if DeskFileManager.shared.boundDesktopFolderName != nil {
+            sheet.addAction(UIAlertAction(title: "恢复默认内置桌面目录", style: .destructive) { [weak self] _ in
+                DeskFileManager.shared.unbindExternalDesktopFolder()
+                self?.tableView.reloadData()
+            })
+        }
+        sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
+        if let pop = sheet.popoverPresentationController {
+            pop.sourceView = view
+            pop.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
+        }
+        present(sheet, animated: true)
+    }
+
+    func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
+        guard let folderURL = urls.first else { return }
+        _ = DeskFileManager.shared.bindExternalDesktopFolder(folderURL)
+        tableView.reloadData()
     }
 
     private func presentOpenModePicker(for kind: DeskFileKind, title: String) {
