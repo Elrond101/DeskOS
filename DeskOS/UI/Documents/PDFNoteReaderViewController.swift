@@ -2,12 +2,14 @@
 //  PDFNoteReaderViewController.swift
 //  DeskOS
 //
-//  Smooth continuous-scroll PDFKit + PencilKit reader & annotator:
-//  - Respects PKToolPicker "Draw with Finger" toggle (canvasView.drawingPolicy = .default)
-//  - Mutually exclusive 2-finger pinch zoom vs 2-finger pan (no accidental scroll while zooming)
-//  - Editable vector sidecar saving (annotations stay 100% erasable & editable after saving & reopening!)
-//  - Lasso Selection Tool with interactive drag-to-move & pinch/button scale on selected strokes
-//  - Export flattened annotated PDF copy ("导出批注版")
+//  Pro-grade PDFKit + PencilKit reader & annotator for iPad Air 2 (iOS 15.8):
+//  - PKCanvasView is mounted directly on pdfView.documentView so ink strokes zoom & pan
+//    in 100% pixel-perfect lockstep with the PDF pages!
+//  - Native UIScrollView 2-finger pinch-zoom & 2-finger pan centered on the two-finger midpoint
+//    while annotating (1 finger / stylus writes smoothly; 2 fingers smoothly zoom & pan together).
+//  - Built-in PKToolPicker Lasso tool automatically activates our interactive Lasso Scale & Move overlay!
+//  - Always uses .anyInput (hides "Draw with Finger" toggle which blocks capacitive styluses on iPad Air 2).
+//  - Editable vector sidecar saving (.DeskOSMeta/Annotations/) + flattened PDF Export.
 //
 
 import UIKit
@@ -43,49 +45,35 @@ private final class DeskPDFProgressStore {
     }
 }
 
-/// Persistent editable PencilKit vector annotation store (keeps strokes erasable & editable forever).
+/// Persistent editable PencilKit vector annotation store (document-space coordinates).
 private final class DeskPDFAnnotationStore {
     static let shared = DeskPDFAnnotationStore()
 
     private func sidecarURL(for pdfURL: URL) -> URL {
         let safeName = pdfURL.lastPathComponent.replacingOccurrences(of: "/", with: "_")
-        return DeskFileManager.shared.annotationsURL.appendingPathComponent("\(safeName).pkjson")
+        return DeskFileManager.shared.annotationsURL.appendingPathComponent("\(safeName).pkdoc")
     }
 
-    func loadDrawings(for pdfURL: URL) -> [Int: PKDrawing] {
+    func loadDrawing(for pdfURL: URL) -> PKDrawing {
         guard let data = try? Data(contentsOf: sidecarURL(for: pdfURL)),
-              let raw = try? JSONDecoder().decode([String: String].self, from: data) else {
-            return [:]
+              let drawing = try? PKDrawing(data: data) else {
+            return PKDrawing()
         }
-        var result: [Int: PKDrawing] = [:]
-        for (k, b64) in raw {
-            if let pageIdx = Int(k),
-               let d = Data(base64Encoded: b64),
-               let drawing = try? PKDrawing(data: d) {
-                result[pageIdx] = drawing
-            }
-        }
-        return result
+        return drawing
     }
 
-    func saveDrawings(_ drawings: [Int: PKDrawing], for pdfURL: URL) {
-        var encoded: [String: String] = [:]
-        for (pageIdx, drawing) in drawings where !drawing.strokes.isEmpty {
-            encoded["\(pageIdx)"] = drawing.dataRepresentation().base64EncodedString()
-        }
-        if let data = try? JSONEncoder().encode(encoded) {
-            try? data.write(to: sidecarURL(for: pdfURL), options: .atomic)
-        }
+    func saveDrawing(_ drawing: PKDrawing, for pdfURL: URL) {
+        let data = drawing.dataRepresentation()
+        try? data.write(to: sidecarURL(for: pdfURL), options: .atomic)
     }
 }
 
-final class PDFNoteReaderViewController: DeskFloatingWindowViewController, UIGestureRecognizerDelegate, PKCanvasViewDelegate {
+final class PDFNoteReaderViewController: DeskFloatingWindowViewController, PKCanvasViewDelegate, PKToolPickerObserver {
 
     private let fileURL: URL
     private let pageLabel = UILabel()
     private let layoutModeButton = UIButton(type: .system)
     private let annotateButton = UIButton(type: .system)
-    private let lassoButton = UIButton(type: .system)
     private let pdfView = PDFView()
     private let canvasView = PKCanvasView()
     private let lassoOverlay = LassoScaleOverlayView()
@@ -100,21 +88,12 @@ final class PDFNoteReaderViewController: DeskFloatingWindowViewController, UIGes
 
     private var pdfDocument: PDFDocument?
     private var isAnnotating = false
-    private var isLassoMode = false
     private var isPalmLocked = false
     private var isDualPage = false
     private var isRestoringPosition = true
     private var didScheduleRestore = false
     private var pendingRestorePageIndex: Int = 0
     private var currentPageIndex: Int = 0
-    private var pageDrawings: [Int: PKDrawing] = [:]
-
-    private var pinchStartScale: CGFloat = 1.0
-    private var panStartOffset: CGPoint = .zero
-    private var isPinching = false
-    private var lastStrokeEndTime: CFTimeInterval = 0
-    private var pinchGesture: UIPinchGestureRecognizer!
-    private var twoFingerPanGesture: UIPanGestureRecognizer!
 
     override var startsMaximized: Bool { true }
     override var supportsSplitScreen: Bool { true }
@@ -138,25 +117,25 @@ final class PDFNoteReaderViewController: DeskFloatingWindowViewController, UIGes
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        attachCanvasToDocumentViewIfNeeded()
+
         if isRestoringPosition && !didScheduleRestore && pdfView.bounds.height > 100, let doc = pdfDocument {
             didScheduleRestore = true
             let targetIndex = pendingRestorePageIndex
             if targetIndex > 0, targetIndex < doc.pageCount, let targetPage = doc.page(at: targetIndex) {
                 currentPageIndex = targetIndex
                 pdfView.go(to: targetPage)
-                canvasView.drawing = pageDrawings[currentPageIndex] ?? PKDrawing()
                 updatePageIndicator()
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.18) { [weak self] in
                     guard let self = self else { return }
                     self.pdfView.go(to: targetPage)
                     self.currentPageIndex = targetIndex
-                    self.canvasView.drawing = self.pageDrawings[targetIndex] ?? PKDrawing()
+                    self.attachCanvasToDocumentViewIfNeeded()
                     self.updatePageIndicator()
                     self.isRestoringPosition = false
                 }
             } else {
                 isRestoringPosition = false
-                canvasView.drawing = pageDrawings[currentPageIndex] ?? PKDrawing()
                 updatePageIndicator()
             }
         }
@@ -178,13 +157,6 @@ final class PDFNoteReaderViewController: DeskFloatingWindowViewController, UIGes
         annotateButton.tintColor = DeskTheme.primaryText
         annotateButton.addTarget(self, action: #selector(didToggleAnnotate), for: .touchUpInside)
 
-        lassoButton.setImage(UIImage(systemName: "lasso"), for: .normal)
-        lassoButton.setTitle(" 套索缩放", for: .normal)
-        lassoButton.titleLabel?.font = .systemFont(ofSize: 12.5, weight: .medium)
-        lassoButton.tintColor = DeskTheme.primaryText
-        lassoButton.isHidden = true
-        lassoButton.addTarget(self, action: #selector(didToggleLassoMode), for: .touchUpInside)
-
         let saveBtn = UIButton(type: .system)
         saveBtn.setTitle("保存", for: .normal)
         saveBtn.titleLabel?.font = .systemFont(ofSize: 12.5, weight: .semibold)
@@ -198,9 +170,9 @@ final class PDFNoteReaderViewController: DeskFloatingWindowViewController, UIGes
         exportBtn.tintColor = DeskTheme.primaryText
         exportBtn.addTarget(self, action: #selector(didTapExportAnnotated), for: .touchUpInside)
 
-        let rightStack = UIStackView(arrangedSubviews: [pageLabel, layoutModeButton, annotateButton, lassoButton, saveBtn, exportBtn])
+        let rightStack = UIStackView(arrangedSubviews: [pageLabel, layoutModeButton, annotateButton, saveBtn, exportBtn])
         rightStack.axis = .horizontal
-        rightStack.spacing = 9
+        rightStack.spacing = 10
         rightStack.alignment = .center
         rightStack.translatesAutoresizingMaskIntoConstraints = false
         titleBar.addSubview(rightStack)
@@ -223,46 +195,26 @@ final class PDFNoteReaderViewController: DeskFloatingWindowViewController, UIGes
         pdfView.translatesAutoresizingMaskIntoConstraints = false
         contentContainer.addSubview(pdfView)
 
-        // IMPORTANT: Use .default drawingPolicy so PKToolPicker's "Draw with Finger" toggle is strictly obeyed!
+        // iPad Air 2 uses capacitive styluses (reported as .direct touch), so ALWAYS allow .anyInput
+        // and hide the incompatible "Draw with Finger" toggle.
         canvasView.backgroundColor = .clear
         canvasView.isOpaque = false
-        canvasView.drawingPolicy = .default
+        canvasView.drawingPolicy = .anyInput
+        canvasView.isScrollEnabled = false
         canvasView.isUserInteractionEnabled = false
         canvasView.delegate = self
-        canvasView.translatesAutoresizingMaskIntoConstraints = false
-        contentContainer.addSubview(canvasView)
 
-        toolPicker.showsDrawingPolicyControls = true
+        toolPicker.showsDrawingPolicyControls = false
+        toolPicker.addObserver(self)
 
-        // Mutually exclusive 2-finger pinch zoom vs 2-finger pan with strict Palm Rejection & zero stroke lead-in delay
-        pinchGesture = UIPinchGestureRecognizer(target: self, action: #selector(handleAnnotationPinch(_:)))
-        pinchGesture.delaysTouchesBegan = false
-        pinchGesture.delaysTouchesEnded = false
-        pinchGesture.cancelsTouchesInView = false
-        pinchGesture.delegate = self
-        canvasView.addGestureRecognizer(pinchGesture)
-
-        twoFingerPanGesture = UIPanGestureRecognizer(target: self, action: #selector(handleAnnotationTwoFingerPan(_:)))
-        twoFingerPanGesture.minimumNumberOfTouches = 2
-        twoFingerPanGesture.maximumNumberOfTouches = 2
-        twoFingerPanGesture.delaysTouchesBegan = false
-        twoFingerPanGesture.delaysTouchesEnded = false
-        twoFingerPanGesture.cancelsTouchesInView = false
-        twoFingerPanGesture.delegate = self
-        canvasView.addGestureRecognizer(twoFingerPanGesture)
-
-        // Custom Lasso selection & scale overlay
+        // Unified Lasso selection & scale overlay (automatically activated when PKLassoTool is selected in PKToolPicker!)
         lassoOverlay.isHidden = true
-        lassoOverlay.translatesAutoresizingMaskIntoConstraints = false
         lassoOverlay.onRequestDrawing = { [weak self] in
             self?.canvasView.drawing ?? PKDrawing()
         }
         lassoOverlay.onApplyTransformedDrawing = { [weak self] updatedDrawing in
-            guard let self = self else { return }
-            self.canvasView.drawing = updatedDrawing
-            self.pageDrawings[self.currentPageIndex] = updatedDrawing
+            self?.canvasView.drawing = updatedDrawing
         }
-        contentContainer.addSubview(lassoOverlay)
 
         setupPenWidthAndPalmBar()
 
@@ -271,16 +223,6 @@ final class PDFNoteReaderViewController: DeskFloatingWindowViewController, UIGes
             pdfView.leadingAnchor.constraint(equalTo: contentContainer.leadingAnchor),
             pdfView.trailingAnchor.constraint(equalTo: contentContainer.trailingAnchor),
             pdfView.bottomAnchor.constraint(equalTo: contentContainer.bottomAnchor),
-
-            canvasView.topAnchor.constraint(equalTo: pdfView.topAnchor),
-            canvasView.leadingAnchor.constraint(equalTo: pdfView.leadingAnchor),
-            canvasView.trailingAnchor.constraint(equalTo: pdfView.trailingAnchor),
-            canvasView.bottomAnchor.constraint(equalTo: pdfView.bottomAnchor),
-
-            lassoOverlay.topAnchor.constraint(equalTo: pdfView.topAnchor),
-            lassoOverlay.leadingAnchor.constraint(equalTo: pdfView.leadingAnchor),
-            lassoOverlay.trailingAnchor.constraint(equalTo: pdfView.trailingAnchor),
-            lassoOverlay.bottomAnchor.constraint(equalTo: pdfView.bottomAnchor),
 
             penToolbar.topAnchor.constraint(equalTo: contentContainer.topAnchor, constant: 10),
             penToolbar.centerXAnchor.constraint(equalTo: contentContainer.centerXAnchor),
@@ -293,6 +235,40 @@ final class PDFNoteReaderViewController: DeskFloatingWindowViewController, UIGes
             name: .PDFViewPageChanged,
             object: pdfView
         )
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(pdfScaleOrLayoutChanged),
+            name: .PDFViewScaleChanged,
+            object: pdfView
+        )
+    }
+
+    /// Mounts canvasView & lassoOverlay directly onto pdfView.documentView so ink ALWAYS scales & scrolls with the PDF!
+    private func attachCanvasToDocumentViewIfNeeded() {
+        guard let docView = pdfView.documentView else { return }
+        if canvasView.superview !== docView {
+            canvasView.removeFromSuperview()
+            canvasView.frame = docView.bounds
+            canvasView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            docView.addSubview(canvasView)
+        } else if canvasView.frame != docView.bounds {
+            canvasView.frame = docView.bounds
+        }
+
+        if lassoOverlay.superview !== docView {
+            lassoOverlay.removeFromSuperview()
+            lassoOverlay.frame = docView.bounds
+            lassoOverlay.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+            docView.addSubview(lassoOverlay)
+        } else if lassoOverlay.frame != docView.bounds {
+            lassoOverlay.frame = docView.bounds
+        }
+        docView.bringSubviewToFront(canvasView)
+        docView.bringSubviewToFront(lassoOverlay)
+    }
+
+    @objc private func pdfScaleOrLayoutChanged() {
+        attachCanvasToDocumentViewIfNeeded()
     }
 
     private func setupPenWidthAndPalmBar() {
@@ -311,7 +287,7 @@ final class PDFNoteReaderViewController: DeskFloatingWindowViewController, UIGes
         titleLbl.textColor = DeskTheme.secondaryText
 
         widthPreviewDot.backgroundColor = .white
-        widthPreviewDot.layer.cornerRadius = 3
+        widthPreviewDot.layer.cornerRadius = 6
         widthPreviewDot.translatesAutoresizingMaskIntoConstraints = false
         NSLayoutConstraint.activate([
             widthPreviewDot.widthAnchor.constraint(equalToConstant: 12),
@@ -410,21 +386,55 @@ final class PDFNoteReaderViewController: DeskFloatingWindowViewController, UIGes
         palmLockButton.setImage(UIImage(systemName: isPalmLocked ? "lock.fill" : "hand.raised"), for: .normal)
         palmLockButton.setTitle(isPalmLocked ? " 已锁定画面" : " 防误触锁", for: .normal)
         palmLockButton.tintColor = isPalmLocked ? UIColor(red: 1.0, green: 0.78, blue: 0.24, alpha: 1.0) : DeskTheme.primaryText
+        updateScrollViewGesturePolicy()
     }
 
-    // MARK: - PKCanvasViewDelegate (Track active writing for Palm Rejection cooldown)
-    func canvasViewDidBeginUsingTool(_ canvasView: PKCanvasView) {
-        lastStrokeEndTime = CACurrentMediaTime() + 10.0
+    // MARK: - PKToolPickerObserver (Merge Lasso Scale directly into built-in Lasso selection tool!)
+    func toolPickerSelectedToolDidChange(_ toolPicker: PKToolPicker) {
+        guard isAnnotating else { return }
+        let selected = toolPicker.selectedTool
+        let isLassoSelected = (selected is PKLassoTool)
+        lassoOverlay.isHidden = !isLassoSelected
+        if !isLassoSelected {
+            lassoOverlay.clearSelection()
+            if let inking = selected as? PKInkingTool {
+                widthSlider.value = Float(min(max(inking.width, 1.0), 22.0))
+                widthValueLabel.text = String(format: "%.1f", inking.width)
+                widthPreviewDot.backgroundColor = inking.color
+            }
+        }
     }
 
-    func canvasViewDidEndUsingTool(_ canvasView: PKCanvasView) {
-        lastStrokeEndTime = CACurrentMediaTime()
+    private func pdfInternalScrollView() -> UIScrollView? {
+        for sub in pdfView.subviews {
+            if let sv = sub as? UIScrollView { return sv }
+        }
+        return nil
+    }
+
+    /// Configures native UIScrollView so in Annotate mode:
+    /// - 1 finger / stylus draws seamlessly on canvasView (with zero lead-in drop)
+    /// - 2 fingers smoothly pan & pinch-zoom centered on the 2-finger midpoint (standard GoodNotes/WPS behavior!)
+    private func updateScrollViewGesturePolicy() {
+        guard let sv = pdfInternalScrollView() else { return }
+        if isAnnotating {
+            sv.isScrollEnabled = !isPalmLocked
+            sv.pinchGestureRecognizer?.isEnabled = !isPalmLocked
+            sv.panGestureRecognizer.minimumNumberOfTouches = 2
+            sv.panGestureRecognizer.maximumNumberOfTouches = 2
+            sv.delaysContentTouches = false
+            sv.canCancelContentTouches = true
+        } else {
+            sv.isScrollEnabled = true
+            sv.pinchGestureRecognizer?.isEnabled = true
+            sv.panGestureRecognizer.minimumNumberOfTouches = 1
+            sv.panGestureRecognizer.maximumNumberOfTouches = 2
+        }
     }
 
     private func loadDocument() {
         isRestoringPosition = true
         pendingRestorePageIndex = DeskPDFProgressStore.shared.savedPage(for: fileURL)
-        pageDrawings = DeskPDFAnnotationStore.shared.loadDrawings(for: fileURL)
 
         guard let doc = PDFDocument(url: fileURL) else {
             isRestoringPosition = false
@@ -432,8 +442,9 @@ final class PDFNoteReaderViewController: DeskFloatingWindowViewController, UIGes
         }
         self.pdfDocument = doc
         pdfView.document = doc
+        attachCanvasToDocumentViewIfNeeded()
+        canvasView.drawing = DeskPDFAnnotationStore.shared.loadDrawing(for: fileURL)
         currentPageIndex = min(pendingRestorePageIndex, max(0, doc.pageCount - 1))
-        canvasView.drawing = pageDrawings[currentPageIndex] ?? PKDrawing()
         updatePageIndicator()
     }
 
@@ -447,87 +458,16 @@ final class PDFNoteReaderViewController: DeskFloatingWindowViewController, UIGes
 
     @objc private func pdfPageDidChange() {
         guard !isRestoringPosition else { return }
-        saveCurrentCanvasToMemory()
         if let doc = pdfDocument, let page = pdfView.currentPage {
             currentPageIndex = doc.index(for: page)
             DeskPDFProgressStore.shared.savePage(currentPageIndex, for: fileURL)
         }
-        canvasView.drawing = pageDrawings[currentPageIndex] ?? PKDrawing()
         updatePageIndicator()
-    }
-
-    private func saveCurrentCanvasToMemory() {
-        pageDrawings[currentPageIndex] = canvasView.drawing
     }
 
     private func updatePageIndicator() {
         let total = pdfDocument?.pageCount ?? 0
         pageLabel.text = total > 0 ? "\(currentPageIndex + 1) / \(total)" : "0 / 0"
-    }
-
-    // MARK: - Mutually Exclusive 2-Finger Zoom vs Pan During Annotation
-    private func pdfInternalScrollView() -> UIScrollView? {
-        for sub in pdfView.subviews {
-            if let sv = sub as? UIScrollView { return sv }
-        }
-        return nil
-    }
-
-    @objc private func handleAnnotationPinch(_ gesture: UIPinchGestureRecognizer) {
-        guard isAnnotating && !isLassoMode && !isPalmLocked else { return }
-        switch gesture.state {
-        case .began:
-            isPinching = true
-            pinchStartScale = pdfView.scaleFactor
-        case .changed:
-            let minScale = max(0.3, pdfView.minScaleFactor)
-            let maxScale = max(4.0, pdfView.maxScaleFactor)
-            let target = min(max(pinchStartScale * gesture.scale, minScale), maxScale)
-            pdfView.scaleFactor = target
-        case .ended, .cancelled, .failed:
-            isPinching = false
-        default:
-            break
-        }
-    }
-
-    @objc private func handleAnnotationTwoFingerPan(_ gesture: UIPanGestureRecognizer) {
-        // Strictly block page scrolling while pinching or when Palm Lock is active!
-        guard isAnnotating && !isLassoMode && !isPinching && !isPalmLocked, let sv = pdfInternalScrollView() else { return }
-        switch gesture.state {
-        case .began:
-            panStartOffset = sv.contentOffset
-        case .changed:
-            let t = gesture.translation(in: canvasView)
-            let maxX = max(0, sv.contentSize.width - sv.bounds.width)
-            let maxY = max(0, sv.contentSize.height - sv.bounds.height)
-            let newX = min(max(0, panStartOffset.x - t.x), maxX)
-            let newY = min(max(0, panStartOffset.y - t.y), maxY)
-            sv.contentOffset = CGPoint(x: newX, y: newY)
-        default:
-            break
-        }
-    }
-
-    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        if gestureRecognizer === pinchGesture || gestureRecognizer === twoFingerPanGesture {
-            // Hard Palm Lock disables all 2-finger zoom/pan completely while writing
-            if isPalmLocked || isLassoMode { return false }
-            // Never let Apple Pencil / stylus touches trigger pinch or pan (prevents dropped stroke start!)
-            if touch.type == .pencil { return false }
-            // Palm rejection: reject large palm/wrist contact areas (normal fingertip radius is ~15-24pt)
-            if touch.majorRadius > 32.0 { return false }
-            // Reject zoom/pan during active writing or within 0.45s after lifting the pen
-            let drawState = canvasView.drawingGestureRecognizer.state
-            if drawState == .began || drawState == .changed { return false }
-            if CACurrentMediaTime() - lastStrokeEndTime < 0.45 { return false }
-        }
-        return true
-    }
-
-    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
-        // Never allow pinch zoom and 2-finger pan to fire simultaneously
-        return false
     }
 
     // MARK: - Toolbar Actions
@@ -541,70 +481,61 @@ final class PDFNoteReaderViewController: DeskFloatingWindowViewController, UIGes
         if let page = savedPage {
             pdfView.go(to: page)
         }
+        DispatchQueue.main.async {
+            self.attachCanvasToDocumentViewIfNeeded()
+            self.updateScrollViewGesturePolicy()
+        }
     }
 
     @objc private func didToggleAnnotate() {
         isAnnotating.toggle()
-        if !isAnnotating {
-            setLassoMode(false)
-        }
-        lassoButton.isHidden = !isAnnotating
+        attachCanvasToDocumentViewIfNeeded()
+
         penToolbar.isHidden = !isAnnotating
         canvasView.isUserInteractionEnabled = isAnnotating
-        // Disable pdfView's own gesture competition during annotation so stroke lead-in is never dropped!
-        pdfView.isUserInteractionEnabled = !isAnnotating
         annotateButton.tintColor = isAnnotating ? DeskTheme.accentColor : DeskTheme.primaryText
+
         toolPicker.setVisible(isAnnotating, forFirstResponder: canvasView)
         toolPicker.addObserver(canvasView)
 
         if isAnnotating {
-            canvasView.drawing = pageDrawings[currentPageIndex] ?? PKDrawing()
             canvasView.becomeFirstResponder()
+            // Sync lasso overlay if Lasso tool was already selected in PKToolPicker
+            lassoOverlay.isHidden = !(toolPicker.selectedTool is PKLassoTool)
         } else {
-            canvasView.resignFirstResponder()
-            saveCurrentCanvasToMemory()
-            DeskPDFAnnotationStore.shared.saveDrawings(pageDrawings, for: fileURL)
-        }
-    }
-
-    @objc private func didToggleLassoMode() {
-        setLassoMode(!isLassoMode)
-    }
-
-    private func setLassoMode(_ enabled: Bool) {
-        isLassoMode = enabled
-        lassoButton.tintColor = enabled ? DeskTheme.accentColor : DeskTheme.primaryText
-        lassoOverlay.isHidden = !enabled
-        if !enabled {
+            lassoOverlay.isHidden = true
             lassoOverlay.clearSelection()
+            canvasView.resignFirstResponder()
+            DeskPDFAnnotationStore.shared.saveDrawing(canvasView.drawing, for: fileURL)
         }
+        updateScrollViewGesturePolicy()
     }
 
     @objc private func didTapSave() {
-        saveCurrentCanvasToMemory()
-        // Save as editable PencilKit vector data so all strokes remain 100% erasable & editable forever!
-        DeskPDFAnnotationStore.shared.saveDrawings(pageDrawings, for: fileURL)
-        let alert = UIAlertController(title: "已保存可编辑批注", message: "所有笔迹已保存为可编辑矢量图层，下次打开仍可随时擦除、修改或套索缩放。如需导出给他人查看，请点击「导出」。", preferredStyle: .alert)
+        DeskPDFAnnotationStore.shared.saveDrawing(canvasView.drawing, for: fileURL)
+        let alert = UIAlertController(title: "已保存可编辑批注", message: "所有笔迹已随文档坐标保存为可编辑矢量数据，下次打开仍可随时擦除、修改或用套索缩放。如需导出给他人查看，请点击「导出」。", preferredStyle: .alert)
         alert.addAction(UIAlertAction(title: "好", style: .default))
         present(alert, animated: true)
     }
 
     @objc private func didTapExportAnnotated() {
-        saveCurrentCanvasToMemory()
-        DeskPDFAnnotationStore.shared.saveDrawings(pageDrawings, for: fileURL)
+        let drawing = canvasView.drawing
+        DeskPDFAnnotationStore.shared.saveDrawing(drawing, for: fileURL)
 
-        // Create a fresh flattened copy ONLY for exporting/downloading without destroying editable strokes
-        guard let exportDoc = PDFDocument(url: fileURL) else { return }
-        for (pageIndex, drawing) in pageDrawings where !drawing.strokes.isEmpty {
-            guard let page = exportDoc.page(at: pageIndex) else { continue }
-            let pageBounds = page.bounds(for: .mediaBox)
-            let pageRectInCanvas = pdfView.convert(pageBounds, from: page)
-            let renderRect = (pageRectInCanvas.width > 10 && pageRectInCanvas.height > 10)
-                ? pageRectInCanvas
-                : canvasView.bounds
-            guard renderRect.width > 0 && renderRect.height > 0 else { continue }
-            let renderedInk = drawing.image(from: renderRect, scale: 2.0)
-            page.addAnnotation(InkOverlayAnnotation(bounds: pageBounds, image: renderedInk))
+        guard let exportDoc = PDFDocument(url: fileURL), let docView = pdfView.documentView else { return }
+        if !drawing.strokes.isEmpty {
+            for pageIndex in 0..<exportDoc.pageCount {
+                guard let livePage = pdfDocument?.page(at: pageIndex),
+                      let exportPage = exportDoc.page(at: pageIndex) else { continue }
+                let pageBounds = livePage.bounds(for: .mediaBox)
+                let rectInPDFView = pdfView.convert(pageBounds, from: livePage)
+                let rectInDocView = docView.convert(rectInPDFView, from: pdfView)
+                guard rectInDocView.width > 5 && rectInDocView.height > 5 else { continue }
+                if drawing.bounds.intersects(rectInDocView) {
+                    let pageInk = drawing.image(from: rectInDocView, scale: 2.0)
+                    exportPage.addAnnotation(InkOverlayAnnotation(bounds: pageBounds, image: pageInk))
+                }
+            }
         }
 
         let baseName = fileURL.deletingPathExtension().lastPathComponent
@@ -618,12 +549,11 @@ final class PDFNoteReaderViewController: DeskFloatingWindowViewController, UIGes
 
     override func windowWillClose() {
         persistCurrentPage()
-        saveCurrentCanvasToMemory()
-        DeskPDFAnnotationStore.shared.saveDrawings(pageDrawings, for: fileURL)
+        DeskPDFAnnotationStore.shared.saveDrawing(canvasView.drawing, for: fileURL)
     }
 }
 
-/// Interactive Lasso Selection & Vector Transform Overlay:
+/// Interactive Lasso Selection & Vector Transform Overlay (automatically activated when PKLassoTool is chosen):
 /// Circle any strokes to select them, then drag to move or pinch / tap +/- to scale selected strokes!
 private final class LassoScaleOverlayView: UIView {
 
@@ -660,7 +590,7 @@ private final class LassoScaleOverlayView: UIView {
         let scaleUpBtn = makePillButton("放大 +", action: #selector(didTapScaleUp))
         let scaleDownBtn = makePillButton("缩小 -", action: #selector(didTapScaleDown))
         let deleteBtn = makePillButton("删除", tint: UIColor(red: 1.0, green: 0.4, blue: 0.38, alpha: 1), action: #selector(didTapDeleteSelected))
-        let clearBtn = makePillButton("取消选区", action: #selector(didTapClear))
+        let clearBtn = makePillButton("取消", action: #selector(didTapClear))
 
         actionBar.axis = .horizontal
         actionBar.spacing = 8

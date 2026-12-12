@@ -94,10 +94,11 @@ final class DesktopGridLayout: UICollectionViewLayout {
                !isSlotBlocked(col: s.col, row: s.row, blockedRects: blocked) {
                 slot = (s.col, s.row)
             } else {
-                // Default fill top-to-bottom per column (like desktop OS) or nearest to saved slot if bumped by widget
+                // Assign nearest free slot and persist immediately so moving one icon NEVER compacts other icons!
                 let prefCol = saved?.col ?? 0
                 let prefRow = saved?.row ?? 0
                 slot = findNearestFreeSlot(preferredCol: prefCol, preferredRow: prefRow)
+                DeskSettings.shared.saveDesktopIconSlot(col: slot.0, row: slot.1, for: name)
             }
 
             occupied.insert(key(slot.0, slot.1))

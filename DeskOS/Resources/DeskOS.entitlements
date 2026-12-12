@@ -2,22 +2,11 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <!-- Recommended TrollStore unsandboxed entitlements (preserves normal App Data Container!) -->
-    <key>platform-application</key>
-    <true/>
-    <key>com.apple.private.security.no-sandbox</key>
-    <true/>
-    <key>com.apple.private.security.storage.AppDataContainers</key>
-    <true/>
-    <key>com.apple.private.coreservices.canmaplsdatabase</key>
-    <true/>
+    <!-- Clean User-app entitlements so iOS Files App exposes "我的 iPad / DeskOS" in Save-to-Files!
+         (All privileged app-list & Home-button operations are handled by DeskOSLauncher in SpringBoard.) -->
     <key>com.apple.springboard.launchapplications</key>
     <true/>
     <key>com.apple.frontboard.launchapplications</key>
-    <true/>
-    <key>com.apple.backboardd.launchapplications</key>
-    <true/>
-    <key>com.apple.lsapplicationworkspace.rebuildappdatabases</key>
     <true/>
 </dict>
 </plist>
