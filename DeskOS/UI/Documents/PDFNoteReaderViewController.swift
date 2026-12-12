@@ -198,13 +198,21 @@ final class PDFNoteReaderViewController: DeskFloatingWindowViewController, PKCan
 
         // iPad Air 2 uses capacitive styluses (reported as .direct touch), so ALWAYS allow .anyInput
         // and hide the incompatible "Draw with Finger" toggle.
+        // Force .light style on pdfView, canvasView, and PKToolPicker so the pen palette stays light
+        // and its first default pen color is BLACK (never inverted to white on white PDF pages!).
+        pdfView.overrideUserInterfaceStyle = .light
+        canvasView.overrideUserInterfaceStyle = .light
         canvasView.backgroundColor = .clear
         canvasView.isOpaque = false
         canvasView.drawingPolicy = .anyInput
         canvasView.isScrollEnabled = false
+        canvasView.delaysContentTouches = false
+        canvasView.canCancelContentTouches = false
         canvasView.isUserInteractionEnabled = false
         canvasView.delegate = self
 
+        toolPicker.overrideUserInterfaceStyle = .light
+        toolPicker.colorUserInterfaceStyle = .light
         toolPicker.showsDrawingPolicyControls = false
         toolPicker.addObserver(self)
 
@@ -413,31 +421,50 @@ final class PDFNoteReaderViewController: DeskFloatingWindowViewController, PKCan
         return nil
     }
 
-    /// Configures native UIScrollView & disables PDFView text-selection gestures while annotating
-    /// so PKCanvasView receives every single touch sample from pixel #1 with ZERO dropped lead-in!
+    /// Recursively collects all gesture recognizers inside a view subtree (including grandchild PDFPageView!)
+    private func allGestureRecognizers(in root: UIView) -> [UIGestureRecognizer] {
+        var list: [UIGestureRecognizer] = []
+        func walk(_ v: UIView) {
+            if v === canvasView || v === lassoOverlay { return }
+            if let grs = v.gestureRecognizers {
+                list.append(contentsOf: grs)
+            }
+            for sub in v.subviews {
+                walk(sub)
+            }
+        }
+        walk(root)
+        return list
+    }
+
+    /// Configures native UIScrollView & recursively disables ALL PDFView/PDFPageView text-selection gestures
+    /// while annotating so PKCanvasView receives every single touch sample from pixel #1 with ZERO dropped lead-in!
     private func updateScrollViewGesturePolicy() {
         guard let sv = pdfInternalScrollView() else { return }
         if isAnnotating {
             sv.isScrollEnabled = !isPalmLocked
             sv.pinchGestureRecognizer?.isEnabled = !isPalmLocked
             sv.pinchGestureRecognizer?.delaysTouchesBegan = false
+            sv.pinchGestureRecognizer?.cancelsTouchesInView = false
             sv.panGestureRecognizer.minimumNumberOfTouches = 2
             sv.panGestureRecognizer.maximumNumberOfTouches = 2
             sv.panGestureRecognizer.delaysTouchesBegan = false
+            sv.panGestureRecognizer.cancelsTouchesInView = false
             sv.delaysContentTouches = false
             sv.canCancelContentTouches = false
 
-            // Disable competing PDFView text-selection / tap / long-press gestures during writing
-            if disabledPDFGestures.isEmpty {
-                let candidateViews: [UIView?] = [pdfView, pdfView.documentView, sv]
-                for v in candidateViews.compactMap({ $0 }) {
-                    for gr in v.gestureRecognizers ?? [] {
-                        if gr === sv.panGestureRecognizer || gr === sv.pinchGestureRecognizer { continue }
-                        if gr === canvasView.drawingGestureRecognizer { continue }
-                        if gr.isEnabled {
-                            gr.isEnabled = false
-                            disabledPDFGestures.append(gr)
-                        }
+            canvasView.delaysContentTouches = false
+            canvasView.canCancelContentTouches = false
+            canvasView.drawingGestureRecognizer.delaysTouchesBegan = false
+
+            // Disable ALL competing gesture recognizers in the entire pdfView subtree (including PDFPageView!)
+            for gr in allGestureRecognizers(in: pdfView) {
+                if gr === sv.panGestureRecognizer || gr === sv.pinchGestureRecognizer { continue }
+                if gr === canvasView.drawingGestureRecognizer { continue }
+                if gr.isEnabled {
+                    gr.isEnabled = false
+                    if !disabledPDFGestures.contains(where: { $0 === gr }) {
+                        disabledPDFGestures.append(gr)
                     }
                 }
             }
@@ -448,7 +475,6 @@ final class PDFNoteReaderViewController: DeskFloatingWindowViewController, PKCan
             sv.panGestureRecognizer.maximumNumberOfTouches = 2
             sv.canCancelContentTouches = true
 
-            // Restore PDFView gestures when leaving annotation mode
             for gr in disabledPDFGestures {
                 gr.isEnabled = true
             }
@@ -485,6 +511,9 @@ final class PDFNoteReaderViewController: DeskFloatingWindowViewController, PKCan
         if let doc = pdfDocument, let page = pdfView.currentPage {
             currentPageIndex = doc.index(for: page)
             DeskPDFProgressStore.shared.savePage(currentPageIndex, for: fileURL)
+        }
+        if isAnnotating {
+            updateScrollViewGesturePolicy()
         }
         updatePageIndicator()
     }

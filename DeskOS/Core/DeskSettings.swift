@@ -111,6 +111,68 @@ enum IconGridDensity: String, CaseIterable {
     }
 }
 
+enum WidgetAccentTheme: String, CaseIterable {
+    case blue = "blue"
+    case teal = "teal"
+    case amber = "amber"
+    case rose = "rose"
+    case mint = "mint"
+    case minimalWhite = "minimalWhite"
+
+    var title: String {
+        switch self {
+        case .blue: return "星海蓝"
+        case .teal: return "极光青"
+        case .amber: return "琥珀金"
+        case .rose: return "樱花粉"
+        case .mint: return "翡翠绿"
+        case .minimalWhite: return "极简白"
+        }
+    }
+
+    var color: UIColor {
+        switch self {
+        case .blue: return UIColor(red: 0.28, green: 0.66, blue: 1.0, alpha: 1.0)
+        case .teal: return UIColor(red: 0.22, green: 0.84, blue: 0.86, alpha: 1.0)
+        case .amber: return UIColor(red: 1.0, green: 0.80, blue: 0.28, alpha: 1.0)
+        case .rose: return UIColor(red: 1.0, green: 0.48, blue: 0.66, alpha: 1.0)
+        case .mint: return UIColor(red: 0.30, green: 0.84, blue: 0.56, alpha: 1.0)
+        case .minimalWhite: return UIColor(white: 0.96, alpha: 1.0)
+        }
+    }
+}
+
+enum WidgetCardStyle: String, CaseIterable {
+    case darkGlass = "darkGlass"
+    case indigoGlass = "indigoGlass"
+    case charcoalGlass = "charcoalGlass"
+    case ultraClear = "ultraClear"
+
+    var title: String {
+        switch self {
+        case .darkGlass: return "深空暗黑磨砂"
+        case .indigoGlass: return "极光深靛蓝"
+        case .charcoalGlass: return "暖炭雾灰"
+        case .ultraClear: return "高通透极简玻璃"
+        }
+    }
+
+    var backgroundColor: UIColor {
+        switch self {
+        case .darkGlass: return UIColor(red: 0.10, green: 0.12, blue: 0.16, alpha: 0.82)
+        case .indigoGlass: return UIColor(red: 0.11, green: 0.15, blue: 0.28, alpha: 0.78)
+        case .charcoalGlass: return UIColor(red: 0.17, green: 0.17, blue: 0.18, alpha: 0.82)
+        case .ultraClear: return UIColor(red: 0.14, green: 0.16, blue: 0.22, alpha: 0.42)
+        }
+    }
+}
+
+struct DeskTodoItem: Codable, Equatable {
+    let id: String
+    var title: String
+    var isDone: Bool
+}
+
 final class DeskSettings {
     static let shared = DeskSettings()
     private let defaults = UserDefaults.standard
@@ -163,6 +225,47 @@ final class DeskSettings {
         set { defaults.set(newValue, forKey: "showScratchpadWidget"); notify() }
     }
 
+    var showTodoWidget: Bool {
+        get {
+            if defaults.object(forKey: "showTodoWidget") == nil { return false }
+            return defaults.bool(forKey: "showTodoWidget")
+        }
+        set { defaults.set(newValue, forKey: "showTodoWidget"); notify() }
+    }
+
+    var showClockSeconds: Bool {
+        get { defaults.bool(forKey: "showClockSeconds") }
+        set { defaults.set(newValue, forKey: "showClockSeconds"); notify() }
+    }
+
+    var widgetAccentTheme: WidgetAccentTheme {
+        get { WidgetAccentTheme(rawValue: defaults.string(forKey: "widgetAccentTheme") ?? "") ?? .blue }
+        set { defaults.set(newValue.rawValue, forKey: "widgetAccentTheme"); notify() }
+    }
+
+    var widgetCardStyle: WidgetCardStyle {
+        get { WidgetCardStyle(rawValue: defaults.string(forKey: "widgetCardStyle") ?? "") ?? .darkGlass }
+        set { defaults.set(newValue.rawValue, forKey: "widgetCardStyle"); notify() }
+    }
+
+    var todoItems: [DeskTodoItem] {
+        get {
+            if let data = defaults.data(forKey: "deskTodoItems"),
+               let items = try? JSONDecoder().decode([DeskTodoItem].self, from: data) {
+                return items
+            }
+            return [
+                DeskTodoItem(id: "t1", title: "整理今日课程 PDF 笔记", isDone: false),
+                DeskTodoItem(id: "t2", title: "复习重点章节", isDone: false)
+            ]
+        }
+        set {
+            if let data = try? JSONEncoder().encode(newValue) {
+                defaults.set(data, forKey: "deskTodoItems")
+            }
+        }
+    }
+
     var scratchpadText: String {
         get { defaults.string(forKey: "scratchpadText") ?? "今日待办：\n• 整理学习资料文件夹\n• 批注 PDF 讲义" }
         set { defaults.set(newValue, forKey: "scratchpadText") }
@@ -180,7 +283,7 @@ final class DeskSettings {
     }
 
     func resetWidgetPositions() {
-        for key in ["clock", "system", "scratchpad"] {
+        for key in ["clock", "system", "scratchpad", "todo"] {
             defaults.removeObject(forKey: "widgetPos.\(key)")
         }
         notify()

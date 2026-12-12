@@ -72,7 +72,7 @@ final class SettingsViewController: UITableViewController, PHPickerViewControlle
         switch Section(rawValue: section)! {
         case .appCustomization: return 3
         case .defaultHandlers: return configurableKinds.count
-        case .modularWidgets: return 4
+        case .modularWidgets: return 8
         case .appearance: return 4
         case .jailbreakAndMemory: return 3
         }
@@ -111,27 +111,43 @@ final class SettingsViewController: UITableViewController, PHPickerViewControlle
             cell.accessoryType = .disclosureIndicator
 
         case .modularWidgets:
-            if indexPath.row == 3 {
+            switch indexPath.row {
+            case 0, 1, 2, 3, 4:
+                let sw = UISwitch()
+                sw.tag = indexPath.row
+                sw.addTarget(self, action: #selector(widgetSwitchChanged(_:)), for: .valueChanged)
+                switch indexPath.row {
+                case 0:
+                    cell.textLabel?.text = "时钟与日期模块"
+                    sw.isOn = s.showClockWidget
+                case 1:
+                    cell.textLabel?.text = "时钟显示秒数"
+                    sw.isOn = s.showClockSeconds
+                case 2:
+                    cell.textLabel?.text = "性能与内存监控模块"
+                    sw.isOn = s.showSystemMonitorWidget
+                case 3:
+                    cell.textLabel?.text = "桌面快捷便签模块"
+                    sw.isOn = s.showScratchpadWidget
+                default:
+                    cell.textLabel?.text = "快捷待办清单模块 (Todo)"
+                    sw.isOn = s.showTodoWidget
+                }
+                cell.accessoryView = sw
+                cell.selectionStyle = .none
+            case 5:
+                cell.textLabel?.text = "小组件主题强调色"
+                cell.detailTextLabel?.text = s.widgetAccentTheme.title
+                cell.detailTextLabel?.textColor = s.widgetAccentTheme.color
+                cell.accessoryType = .disclosureIndicator
+            case 6:
+                cell.textLabel?.text = "小组件卡片底色风格"
+                cell.detailTextLabel?.text = s.widgetCardStyle.title
+                cell.accessoryType = .disclosureIndicator
+            default:
                 cell.textLabel?.text = "重置所有小组件到默认位置"
                 cell.textLabel?.textColor = DeskTheme.accentColor
-                return cell
             }
-            let sw = UISwitch()
-            sw.tag = indexPath.row
-            sw.addTarget(self, action: #selector(widgetSwitchChanged(_:)), for: .valueChanged)
-            switch indexPath.row {
-            case 0:
-                cell.textLabel?.text = "时钟与日期模块"
-                sw.isOn = s.showClockWidget
-            case 1:
-                cell.textLabel?.text = "性能与内存监控模块"
-                sw.isOn = s.showSystemMonitorWidget
-            default:
-                cell.textLabel?.text = "桌面快捷便签模块"
-                sw.isOn = s.showScratchpadWidget
-            }
-            cell.accessoryView = sw
-            cell.selectionStyle = .none
 
         case .appearance:
             switch indexPath.row {
@@ -195,7 +211,11 @@ final class SettingsViewController: UITableViewController, PHPickerViewControlle
             presentOpenModePicker(for: kind, title: label)
 
         case .modularWidgets:
-            if indexPath.row == 3 {
+            if indexPath.row == 5 {
+                presentWidgetAccentPicker()
+            } else if indexPath.row == 6 {
+                presentWidgetCardStylePicker()
+            } else if indexPath.row == 7 {
                 DeskSettings.shared.resetWidgetPositions()
             }
 
@@ -327,11 +347,45 @@ final class SettingsViewController: UITableViewController, PHPickerViewControlle
         }
     }
 
+    private func presentWidgetAccentPicker() {
+        let sheet = UIAlertController(title: "小组件主题强调色", message: nil, preferredStyle: .actionSheet)
+        for theme in WidgetAccentTheme.allCases {
+            sheet.addAction(UIAlertAction(title: theme.title, style: .default) { [weak self] _ in
+                DeskSettings.shared.widgetAccentTheme = theme
+                self?.tableView.reloadData()
+            })
+        }
+        sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
+        if let pop = sheet.popoverPresentationController {
+            pop.sourceView = view
+            pop.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
+        }
+        present(sheet, animated: true)
+    }
+
+    private func presentWidgetCardStylePicker() {
+        let sheet = UIAlertController(title: "小组件卡片底色风格", message: nil, preferredStyle: .actionSheet)
+        for style in WidgetCardStyle.allCases {
+            sheet.addAction(UIAlertAction(title: style.title, style: .default) { [weak self] _ in
+                DeskSettings.shared.widgetCardStyle = style
+                self?.tableView.reloadData()
+            })
+        }
+        sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
+        if let pop = sheet.popoverPresentationController {
+            pop.sourceView = view
+            pop.sourceRect = CGRect(x: view.bounds.midX, y: view.bounds.midY, width: 1, height: 1)
+        }
+        present(sheet, animated: true)
+    }
+
     @objc private func widgetSwitchChanged(_ sender: UISwitch) {
         switch sender.tag {
         case 0: DeskSettings.shared.showClockWidget = sender.isOn
-        case 1: DeskSettings.shared.showSystemMonitorWidget = sender.isOn
-        default: DeskSettings.shared.showScratchpadWidget = sender.isOn
+        case 1: DeskSettings.shared.showClockSeconds = sender.isOn
+        case 2: DeskSettings.shared.showSystemMonitorWidget = sender.isOn
+        case 3: DeskSettings.shared.showScratchpadWidget = sender.isOn
+        default: DeskSettings.shared.showTodoWidget = sender.isOn
         }
     }
 
