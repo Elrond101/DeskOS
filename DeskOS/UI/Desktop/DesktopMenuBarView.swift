@@ -71,53 +71,17 @@ final class DesktopMenuBarView: UIView {
         rightStack.translatesAutoresizingMaskIntoConstraints = false
         addSubview(rightStack)
 
-        // System Menu ( DeskOS)
+        // System Menu ( DeskOS) — custom dark macOS dropdown
         let deskMenuBtn = makeMenuButton(title: " DeskOS", isBold: true)
-        deskMenuBtn.showsMenuAsPrimaryAction = true
-        deskMenuBtn.menu = UIMenu(title: "DeskOS 1.0", children: [
-            UIAction(title: "系统设置…", image: UIImage(systemName: "gearshape")) { [weak self] _ in
-                self?.delegate?.menuBarDidRequestSettings()
-            },
-            UIAction(title: "立即释放内存缓存", image: UIImage(systemName: "bolt.circle")) { [weak self] _ in
-                self?.delegate?.menuBarDidRequestPurgeMemory()
-            },
-            UIAction(title: "返回原版 iPad 桌面", image: UIImage(systemName: "arrow.uturn.backward.circle"), attributes: .destructive) { [weak self] _ in
-                self?.delegate?.menuBarDidRequestExitToSpringBoard()
-            }
-        ])
+        deskMenuBtn.addTarget(self, action: #selector(didTapDeskMenu(_:)), for: .touchUpInside)
 
-        // File Menu
+        // File Menu — custom dark macOS dropdown
         let fileMenuBtn = makeMenuButton(title: "文件", isBold: false)
-        fileMenuBtn.showsMenuAsPrimaryAction = true
-        fileMenuBtn.menu = UIMenu(title: "桌面文件操作", children: [
-            UIAction(title: "新建文件夹", image: UIImage(systemName: "folder.badge.plus")) { [weak self] _ in
-                self?.delegate?.menuBarDidRequestNewFolder()
-            },
-            UIAction(title: "新建手写 PDF 笔记本", image: UIImage(systemName: "pencil.and.outline")) { [weak self] _ in
-                self?.delegate?.menuBarDidRequestNewPDFNotebook()
-            },
-            UIAction(title: "新建 Markdown 笔记", image: UIImage(systemName: "doc.text")) { [weak self] _ in
-                self?.delegate?.menuBarDidRequestNewNote()
-            },
-            UIAction(title: "从「文件」导入任意格式…", image: UIImage(systemName: "square.and.arrow.down")) { [weak self] _ in
-                self?.delegate?.menuBarDidRequestImportFile()
-            }
-        ])
+        fileMenuBtn.addTarget(self, action: #selector(didTapFileMenu(_:)), for: .touchUpInside)
 
-        // View Menu
+        // View Menu — custom dark macOS dropdown
         let viewMenuBtn = makeMenuButton(title: "视图", isBold: false)
-        viewMenuBtn.showsMenuAsPrimaryAction = true
-        viewMenuBtn.menu = UIMenu(title: "桌面个性化", children: [
-            UIAction(title: "自定义桌面与任务栏应用…", image: UIImage(systemName: "square.grid.2x2")) { [weak self] _ in
-                self?.delegate?.menuBarDidRequestCustomizeApps()
-            },
-            UIAction(title: "切换壁纸与外观…", image: UIImage(systemName: "photo.on.rectangle")) { [weak self] _ in
-                self?.delegate?.menuBarDidRequestChangeWallpaper()
-            },
-            UIAction(title: "自定义小组件与默认打开方式…", image: UIImage(systemName: "slider.horizontal.3")) { [weak self] _ in
-                self?.delegate?.menuBarDidRequestSettings()
-            }
-        ])
+        viewMenuBtn.addTarget(self, action: #selector(didTapViewMenu(_:)), for: .touchUpInside)
 
         leftStack.addArrangedSubview(deskMenuBtn)
         leftStack.addArrangedSubview(fileMenuBtn)
@@ -195,6 +159,51 @@ final class DesktopMenuBarView: UIView {
         ramLabel.text = String(format: "RAM %.0fMB", mem)
         let minCount = DeskWindowManager.shared.minimizedEntries.count
         minimizedButton.setTitle(minCount > 0 ? "多任务(\(minCount))" : "多任务", for: .normal)
+    }
+
+    @objc private func didTapDeskMenu(_ sender: UIButton) {
+        DeskDarkMenuView.show(title: "DeskOS", options: [
+            DeskMenuOption(title: "系统设置…", symbol: "gearshape") { [weak self] in
+                self?.delegate?.menuBarDidRequestSettings()
+            },
+            DeskMenuOption(title: "立即释放内存缓存", symbol: "bolt.circle", isSeparatorAfter: true) { [weak self] in
+                self?.delegate?.menuBarDidRequestPurgeMemory()
+            },
+            DeskMenuOption(title: "返回原版 iPad 桌面", symbol: "arrow.uturn.backward.circle", isDestructive: true) { [weak self] in
+                self?.delegate?.menuBarDidRequestExitToSpringBoard()
+            }
+        ], from: sender)
+    }
+
+    @objc private func didTapFileMenu(_ sender: UIButton) {
+        DeskDarkMenuView.show(title: "桌面文件", options: [
+            DeskMenuOption(title: "新建文件夹", symbol: "folder.badge.plus") { [weak self] in
+                self?.delegate?.menuBarDidRequestNewFolder()
+            },
+            DeskMenuOption(title: "新建手写 PDF 笔记本", symbol: "pencil.and.outline") { [weak self] in
+                self?.delegate?.menuBarDidRequestNewPDFNotebook()
+            },
+            DeskMenuOption(title: "新建 Markdown 笔记", symbol: "doc.text", isSeparatorAfter: true) { [weak self] in
+                self?.delegate?.menuBarDidRequestNewNote()
+            },
+            DeskMenuOption(title: "导入任意格式文件…", symbol: "square.and.arrow.down") { [weak self] in
+                self?.delegate?.menuBarDidRequestImportFile()
+            }
+        ], from: sender)
+    }
+
+    @objc private func didTapViewMenu(_ sender: UIButton) {
+        DeskDarkMenuView.show(title: "桌面视图", options: [
+            DeskMenuOption(title: "自定义桌面与任务栏应用…", symbol: "square.grid.2x2") { [weak self] in
+                self?.delegate?.menuBarDidRequestCustomizeApps()
+            },
+            DeskMenuOption(title: "切换壁纸与外观…", symbol: "photo.on.rectangle") { [weak self] in
+                self?.delegate?.menuBarDidRequestChangeWallpaper()
+            },
+            DeskMenuOption(title: "小组件与默认打开方式…", symbol: "slider.horizontal.3") { [weak self] in
+                self?.delegate?.menuBarDidRequestSettings()
+            }
+        ], from: sender)
     }
 
     @objc private func didTapSpotlight() {

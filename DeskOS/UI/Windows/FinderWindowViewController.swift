@@ -65,21 +65,7 @@ final class FinderWindowViewController: DeskFloatingWindowViewController,
         addBtn.setTitle(" 新建/导入", for: .normal)
         addBtn.titleLabel?.font = .systemFont(ofSize: 13, weight: .medium)
         addBtn.tintColor = DeskTheme.accentColor
-        addBtn.showsMenuAsPrimaryAction = true
-        addBtn.menu = UIMenu(title: "在当前文件夹中", children: [
-            UIAction(title: "新建子文件夹", image: UIImage(systemName: "folder.badge.plus")) { [weak self] _ in
-                self?.promptNewFolder()
-            },
-            UIAction(title: "导入任意格式文件…", image: UIImage(systemName: "square.and.arrow.down")) { [weak self] _ in
-                self?.presentDocumentPicker()
-            },
-            UIAction(title: "新建手写 PDF 笔记本", image: UIImage(systemName: "pencil.and.outline")) { [weak self] _ in
-                self?.promptNewPDFNotebook()
-            },
-            UIAction(title: "新建 Markdown 笔记", image: UIImage(systemName: "doc.text")) { [weak self] _ in
-                self?.promptNewNote()
-            }
-        ])
+        addBtn.addTarget(self, action: #selector(didTapAddMenu(_:)), for: .touchUpInside)
         addBtn.translatesAutoresizingMaskIntoConstraints = false
         titleBar.addSubview(addBtn)
 
@@ -150,6 +136,23 @@ final class FinderWindowViewController: DeskFloatingWindowViewController,
         emptyTrashButton.isHidden = !isTrash || items.isEmpty
         emptyHintLabel.isHidden = !items.isEmpty
         collectionView.reloadData()
+    }
+
+    @objc private func didTapAddMenu(_ sender: UIButton) {
+        DeskDarkMenuView.show(title: "在当前文件夹中", options: [
+            DeskMenuOption(title: "新建子文件夹", symbol: "folder.badge.plus") { [weak self] in
+                self?.promptNewFolder()
+            },
+            DeskMenuOption(title: "导入任意格式文件…", symbol: "square.and.arrow.down", isSeparatorAfter: true) { [weak self] in
+                self?.presentDocumentPicker()
+            },
+            DeskMenuOption(title: "新建手写 PDF 笔记本", symbol: "pencil.and.outline") { [weak self] in
+                self?.promptNewPDFNotebook()
+            },
+            DeskMenuOption(title: "新建 Markdown 笔记", symbol: "doc.text") { [weak self] in
+                self?.promptNewNote()
+            }
+        ], from: sender)
     }
 
     @objc private func didTapBack() {

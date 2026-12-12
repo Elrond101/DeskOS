@@ -19,6 +19,7 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
         DeskFileManager.shared.bootstrapDirectories()
 
         let win = UIWindow(frame: UIScreen.main.bounds)
+        win.overrideUserInterfaceStyle = .dark
         let rootVC = DesktopViewController()
         self.desktopVC = rootVC
         win.rootViewController = rootVC

@@ -87,6 +87,7 @@ final class PDFNoteReaderViewController: DeskFloatingWindowViewController, PKCan
     private let palmLockButton = UIButton(type: .system)
 
     private var pdfDocument: PDFDocument?
+    private var disabledPDFGestures: [UIGestureRecognizer] = []
     private var isAnnotating = false
     private var isPalmLocked = false
     private var isDualPage = false
@@ -412,23 +413,46 @@ final class PDFNoteReaderViewController: DeskFloatingWindowViewController, PKCan
         return nil
     }
 
-    /// Configures native UIScrollView so in Annotate mode:
-    /// - 1 finger / stylus draws seamlessly on canvasView (with zero lead-in drop)
-    /// - 2 fingers smoothly pan & pinch-zoom centered on the 2-finger midpoint (standard GoodNotes/WPS behavior!)
+    /// Configures native UIScrollView & disables PDFView text-selection gestures while annotating
+    /// so PKCanvasView receives every single touch sample from pixel #1 with ZERO dropped lead-in!
     private func updateScrollViewGesturePolicy() {
         guard let sv = pdfInternalScrollView() else { return }
         if isAnnotating {
             sv.isScrollEnabled = !isPalmLocked
             sv.pinchGestureRecognizer?.isEnabled = !isPalmLocked
+            sv.pinchGestureRecognizer?.delaysTouchesBegan = false
             sv.panGestureRecognizer.minimumNumberOfTouches = 2
             sv.panGestureRecognizer.maximumNumberOfTouches = 2
+            sv.panGestureRecognizer.delaysTouchesBegan = false
             sv.delaysContentTouches = false
-            sv.canCancelContentTouches = true
+            sv.canCancelContentTouches = false
+
+            // Disable competing PDFView text-selection / tap / long-press gestures during writing
+            if disabledPDFGestures.isEmpty {
+                let candidateViews: [UIView?] = [pdfView, pdfView.documentView, sv]
+                for v in candidateViews.compactMap({ $0 }) {
+                    for gr in v.gestureRecognizers ?? [] {
+                        if gr === sv.panGestureRecognizer || gr === sv.pinchGestureRecognizer { continue }
+                        if gr === canvasView.drawingGestureRecognizer { continue }
+                        if gr.isEnabled {
+                            gr.isEnabled = false
+                            disabledPDFGestures.append(gr)
+                        }
+                    }
+                }
+            }
         } else {
             sv.isScrollEnabled = true
             sv.pinchGestureRecognizer?.isEnabled = true
             sv.panGestureRecognizer.minimumNumberOfTouches = 1
             sv.panGestureRecognizer.maximumNumberOfTouches = 2
+            sv.canCancelContentTouches = true
+
+            // Restore PDFView gestures when leaving annotation mode
+            for gr in disabledPDFGestures {
+                gr.isEnabled = true
+            }
+            disabledPDFGestures.removeAll()
         }
     }
 

@@ -17,7 +17,7 @@ enum DeskWindowSizeState {
     case splitRight
 }
 
-class DeskFloatingWindowViewController: UIViewController {
+class DeskFloatingWindowViewController: UIViewController, UIGestureRecognizerDelegate {
 
     let titleBar = UIView()
     let windowTitleLabel = UILabel()
@@ -28,6 +28,7 @@ class DeskFloatingWindowViewController: UIViewController {
     private let minimizeButton = UIButton(type: .system)
     private let maxRestoreButton = UIButton(type: .system)
     private let closeButton = UIButton(type: .system)
+    private var focusTapGesture: UITapGestureRecognizer?
 
     private(set) var windowState: DeskWindowSizeState = .portraitFloating
     private var dragStartOrigin: CGPoint = .zero
@@ -72,11 +73,13 @@ class DeskFloatingWindowViewController: UIViewController {
         view.layer.borderColor = UIColor(white: 1.0, alpha: 0.22).cgColor
         view.clipsToBounds = true
 
-        // Tap anywhere on window to focus / bring to front (never delay touches for PencilKit drawing!)
+        // Tap anywhere on window to focus / bring to front (never intercept PencilKit touches!)
         let focusTap = UITapGestureRecognizer(target: self, action: #selector(handleFocusTap))
         focusTap.cancelsTouchesInView = false
         focusTap.delaysTouchesBegan = false
         focusTap.delaysTouchesEnded = false
+        focusTap.delegate = self
+        focusTapGesture = focusTap
         view.addGestureRecognizer(focusTap)
 
         titleBar.backgroundColor = DeskTheme.windowChromeBackground
@@ -170,6 +173,20 @@ class DeskFloatingWindowViewController: UIViewController {
 
     @objc private func handleFocusTap() {
         DeskWindowManager.shared.bringToFront(self)
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        if gestureRecognizer === focusTapGesture {
+            // Never receive or delay touches on PKCanvasView (prevents swallowing stroke start!)
+            var v = touch.view
+            while let cur = v {
+                if NSStringFromClass(type(of: cur)).contains("PKCanvas") {
+                    return false
+                }
+                v = cur.superview
+            }
+        }
+        return true
     }
 
     @objc func didTapMinimizeWindow() {

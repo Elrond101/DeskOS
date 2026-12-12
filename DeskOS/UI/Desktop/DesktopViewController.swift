@@ -223,27 +223,34 @@ final class DesktopViewController: UIViewController,
         menuBar.updateStatus()
     }
 
-    // MARK: - Empty Desktop Long-Press Menu
+    // MARK: - Empty Desktop Long-Press Menu (Custom Dark macOS Menu)
     @objc private func handleDesktopLongPress(_ gesture: UILongPressGestureRecognizer) {
         guard gesture.state == .began else { return }
         let pt = gesture.location(in: desktopCollectionView)
         if desktopCollectionView.indexPathForItem(at: pt) != nil {
             return
         }
-        let sheet = UIAlertController(title: "桌面快捷操作", message: nil, preferredStyle: .actionSheet)
-        sheet.addAction(UIAlertAction(title: "新建文件夹", style: .default) { [weak self] _ in self?.menuBarDidRequestNewFolder() })
-        sheet.addAction(UIAlertAction(title: "新建手写 PDF 笔记本", style: .default) { [weak self] _ in self?.menuBarDidRequestNewPDFNotebook() })
-        sheet.addAction(UIAlertAction(title: "新建 Markdown 笔记", style: .default) { [weak self] _ in self?.menuBarDidRequestNewNote() })
-        sheet.addAction(UIAlertAction(title: "从「文件」导入任意格式…", style: .default) { [weak self] _ in self?.menuBarDidRequestImportFile() })
-        sheet.addAction(UIAlertAction(title: "自定义桌面与任务栏应用…", style: .default) { [weak self] _ in self?.menuBarDidRequestCustomizeApps() })
-        sheet.addAction(UIAlertAction(title: "个性化与系统设置…", style: .default) { [weak self] _ in self?.menuBarDidRequestSettings() })
-        sheet.addAction(UIAlertAction(title: "取消", style: .cancel))
-
-        if let pop = sheet.popoverPresentationController {
-            pop.sourceView = desktopCollectionView
-            pop.sourceRect = CGRect(origin: pt, size: CGSize(width: 1, height: 1))
-        }
-        present(sheet, animated: true)
+        let ptInView = gesture.location(in: view)
+        DeskDarkMenuView.show(title: "桌面操作", options: [
+            DeskMenuOption(title: "新建文件夹", symbol: "folder.badge.plus") { [weak self] in
+                self?.menuBarDidRequestNewFolder()
+            },
+            DeskMenuOption(title: "新建手写 PDF 笔记本", symbol: "pencil.and.outline") { [weak self] in
+                self?.menuBarDidRequestNewPDFNotebook()
+            },
+            DeskMenuOption(title: "新建 Markdown 笔记", symbol: "doc.text", isSeparatorAfter: true) { [weak self] in
+                self?.menuBarDidRequestNewNote()
+            },
+            DeskMenuOption(title: "导入任意格式文件…", symbol: "square.and.arrow.down") { [weak self] in
+                self?.menuBarDidRequestImportFile()
+            },
+            DeskMenuOption(title: "自定义桌面与任务栏应用…", symbol: "square.grid.2x2") { [weak self] in
+                self?.menuBarDidRequestCustomizeApps()
+            },
+            DeskMenuOption(title: "个性化与系统设置…", symbol: "gearshape") { [weak self] in
+                self?.menuBarDidRequestSettings()
+            }
+        ], at: ptInView, in: view)
     }
 
     // MARK: - CollectionView DataSource & Delegate
